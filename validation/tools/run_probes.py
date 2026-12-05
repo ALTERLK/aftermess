@@ -8,6 +8,7 @@ Each script name identifies one input. Worktrees are not a security sandbox.
 import argparse
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -36,6 +37,53 @@ except BaseException as exc:
 """
 
 
+def select_python(repo, requested):
+    """Keep virtual environment symlinks intact when making the path absolute."""
+    if requested is not None:
+        path = Path(requested).expanduser()
+        if not path.is_file():
+            found = shutil.which(os.path.expanduser(requested))
+            if not found:
+                raise ValueError(f"--python 找不到可执行文件 {requested}")
+            path = Path(found)
+        return path.absolute()
+
+    relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    for name in (".venv", "venv"):
+        candidate = repo / name / relative
+        if candidate.is_file():
+            return candidate
+    return Path(sys.executable)
+
+
+def python_info(executable):
+    # Ask the selected interpreter, independently of the runner and its installed packages.
+    result = subprocess.run(
+        [
+            executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            "import json, sys; print(json.dumps([sys.executable, sys.version.split()[0]]))",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=TIMEOUT,
+    )
+    if result.returncode:
+        raise ValueError(
+            f"无法获取 Python 版本 {executable}: {result.stderr.decode(errors='replace').strip()}"
+        )
+    try:
+        path, version = json.loads(result.stdout)
+        if tuple(map(int, version.split(".")[:2])) < (3, 11):
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f"需要 Python 3.11+ 解释器 {executable}") from exc
+    return {"python_executable": path, "python_version": version}
+
+
 def stop_process(proc):
     if os.name == "nt":
         try:
@@ -54,7 +102,7 @@ def stop_process(proc):
     proc.wait(timeout=5)
 
 
-def run_once(script, tree):
+def run_once(script, tree, python):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     with TemporaryDirectory(dir=tree.parent) as folder:
@@ -68,7 +116,7 @@ def run_once(script, tree):
         with (
             output.open("wb") as stream,
             subprocess.Popen(
-                [sys.executable, "-B", "-P", "-u", "-c", LAUNCHER, script, error_file],
+                [python, "-B", "-P", "-u", "-c", LAUNCHER, script, error_file],
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
@@ -97,7 +145,7 @@ def run_once(script, tree):
         }
 
 
-def repeat(script, repo, tree, sha):
+def repeat(script, repo, tree, sha, python):
     runs = []
     for _ in range(2):
         # A probe may write next to a module even with an isolated working directory.
@@ -107,7 +155,7 @@ def repeat(script, repo, tree, sha):
         if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
             git(repo, "worktree", "remove", "--force", str(tree))
             git(repo, "worktree", "add", "--detach", str(tree), sha)
-        runs.append(run_once(script, tree))
+        runs.append(run_once(script, tree, python))
     return runs
 
 
@@ -156,7 +204,7 @@ def baseline(results):
     )
 
 
-def run(case):
+def run(case, python=None):
     lock, scripts = check_lock(case)
     started = now()
     meta = yaml.safe_load((case / "meta.yaml").read_bytes())
@@ -165,6 +213,8 @@ def run(case):
     parent = resolve_commit(repo, commit + "^1")
     if parent != meta["parent"]:
         raise ValueError("meta.yaml 中的父提交与 Git 记录不一致")
+    python = select_python(repo, python)
+    interpreter = python_info(python)
     WORKTREES.mkdir(exist_ok=True)
     results = {}
     with TemporaryDirectory(dir=WORKTREES) as folder, ExitStack() as stack:
@@ -173,8 +223,8 @@ def run(case):
             git(repo, "worktree", "add", "--detach", str(tree), sha)
             stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
         for script in scripts:
-            before = repeat(script, repo, old, parent)
-            after = repeat(script, repo, new, commit)
+            before = repeat(script, repo, old, parent, python)
+            after = repeat(script, repo, new, commit, python)
             results[script.name] = summarize(before, after)
 
     if check_lock(case) != (lock, scripts):
@@ -187,6 +237,7 @@ def run(case):
             "run_at": started,
             "parent": parent,
             "commit": commit,
+            **interpreter,
             "probes": results,
         },
     )
@@ -196,8 +247,14 @@ def run(case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path)
-    case = parser.parse_args().case.resolve()
-    run(case)
+    parser.add_argument(
+        "--python",
+        metavar="EXECUTABLE",
+        help="Python for both revisions (default: target .venv, venv, then this interpreter)",
+    )
+    args = parser.parse_args()
+    case = args.case.resolve()
+    run(case, args.python)
     print(case / "actual.json")
     print(case / "baseline.txt")
 
