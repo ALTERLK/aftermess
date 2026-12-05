@@ -1,0 +1,102 @@
+"""Exercise the command line in private directories with synthetic history."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+def git(repo, *args):
+    return subprocess.run(
+        ["git", "-C", repo, *args], capture_output=True, check=True, timeout=20
+    ).stdout
+
+
+class Sandbox:
+    def __init__(self, root):
+        self.root = root
+        self.home = root / "home"
+        self.validation = root / "validation"
+        self.tools = self.validation / "tools"
+        self.case = self.validation / "cases" / "sample"
+        self.home.mkdir()
+        source = Path(__file__).resolve().parents[1] / "validation" / "tools"
+        shutil.copytree(source, self.tools, ignore=shutil.ignore_patterns("__pycache__"))
+        self.repo = root / "仓库 with space"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        self.parent = self.commit("VERSION = 1\n", "Initial")
+        self.sha = self.commit(
+            "VERSION = 2\n" + "# change\n" * 8,
+            "Update module\n\n" + "z" * 100,
+        )
+
+    def commit(self, body, message):
+        (self.repo / "sample.py").write_bytes(body.encode())
+        git(self.repo, "add", "sample.py")
+        git(self.repo, "commit", "-q", "--no-gpg-sign", "-m", message)
+        return git(self.repo, "rev-parse", "HEAD").decode().strip()
+
+    def tool(self, name, *args, ok=True):
+        result = subprocess.run(
+            [sys.executable, self.tools / f"{name}.py", *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=100,
+            env={
+                **os.environ,
+                "HOME": str(self.home),
+                "USERPROFILE": str(self.home),
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
+            },
+        )
+        assert (result.returncode == 0) == ok, result.stderr or result.stdout
+        assert "Traceback" not in result.stderr, result.stderr
+        return result
+
+    def probes(self, scripts):
+        for name, code in scripts.items():
+            (self.case / "probes" / name).write_text(code, encoding="utf-8")
+
+    def sheet(self):
+        # Synthetic rows only exercise the input contract. No case labels are inferred.
+        rows = [
+            {"probe": p.name, "expected": "unchanged", "confidence": 1, "note": None}
+            for p in sorted((self.case / "probes").glob("*.py"))
+        ]
+        (self.case / "predictions.yaml").write_text(yaml.safe_dump(rows), encoding="utf-8")
+
+    def read(self, name):
+        return json.loads((self.case / name).read_bytes())
+
+    def git(self, *args):
+        return git(self.repo, *args)
+
+    def worktrees(self):
+        return git(self.repo, "worktree", "list", "--porcelain")
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Sandbox(tmp_path)
+
+
+@pytest.fixture
+def prepared(box):
+    box.tool("new_case", box.repo, box.sha, "sample")
+    return box
+
+
+@pytest.fixture
+def single(prepared):
+    prepared.probes({"probe.py": "print(1)"})
+    prepared.sheet()
+    return prepared

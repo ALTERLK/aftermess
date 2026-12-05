@@ -19,3 +19,6 @@ dist/
 .DS_Store
 Thumbs.db
 /.local/
+/validation/candidates.csv
+/validation/.explanations/
+/validation/cases/
