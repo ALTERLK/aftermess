@@ -1,21 +1,70 @@
 # Aftermess
 
-An early experiment in helping developers review AI-generated Python changes with
-executable examples. The repository currently contains the development setup only.
+Aftermess checks an AI coding assistant’s explanation against what the code actually does.<br>
+It flags unreported side effects and bugs that persist after a claimed fix.<br>
+Even identical outputs can reveal a failed fix.
 
-## Local development
+AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际发生的”不一致的地方，包括没提到的副作用和声称修好却仍能复现的问题。
 
-Run these commands from the repository root with Python 3.12 and uv.
+## 两版输出完全相同，为什么还要提醒？
 
-```sh
-uv sync --locked
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked pytest -q
+- **说明原句**　“run_shell is now keyed on the program and its first argument.”（循环保护已改为按程序和首个参数区分命令。）
+- **探测输入**　模拟连续六次执行 `"C:\Dev Tools\python.exe" -c "print(1)"`，每次都返回 `ok`，再执行 `"C:\Dev Tools\python.exe" -m pytest`。
+- **两版结果**　首个参数已从 `-c` 换成 `-m`，但路径带空格时，改前和改后的循环保护都拦下了测试命令。两版返回的 `Loop guard` 提示完全相同，前后差异列表里看不到这次拦截。
+
+## 工作方式
+
+给 Aftermess 一个仓库路径、改动前后的两个提交和改动说明原文。
+
+```text
+从说明里提取承诺，找出声称修好的问题和应保持不变的行为
+  ↓
+围绕承诺设计输入和相邻变体，再从现有调用和测试中选取日常输入
+  ↓
+将两版代码放在独立的 Git 工作树里，同一输入在每个版本上跑两次
+  ↓
+丢弃超时或不稳定的结果，比较输出内容，过滤噪音
+  ↓
+合并原因相同的发现，最多展示三张卡片
 ```
 
-The virtual environment lives in `.venv/`. The installation test checks that
-Python imports the local package. No model credentials or GPU are needed.
+每张卡片都给出可复现的输入和两版输出。涉及具体承诺时，卡片还会附上说明原句。
 
-Keep private transcripts, local review data and experiment outputs in `.local/`.
-Keep keys in the environment or an ignored `.env` file.
+## 可行性验证
+
+盲读者只读改动说明和输入描述，没看过代码。预测在运行前用哈希锁定。
+
+- 按证据充分的强卡统计，**16 个真实改动中有 9 个产出了有效卡片**。
+- 全部卡片中，有 **3 张**揭示了“说修了却没修到”的问题。它们的两版输出完全相同，前后差异列表里看不到这些问题。
+- 以预测和实测不符的探测为候选，**精度约 25%**。噪音主要来自说明中已提到的新字段、流式输出的分块边界变化，以及旧版中不存在的函数。
+
+## 当前状态与运行方式
+
+**V1 开发中，目前只支持 Python 仓库。** 输出归一化和比较模块尚未完成。可以安装并查看命令帮助，实际审查遇到需要比较的结果时会停在 `NotImplementedError`。
+
+### 安装
+
+准备好 Git、Python 3.12 和 uv，在 Aftermess 仓库根目录打开 PowerShell 7.1 或更高版本。
+
+```powershell
+uv sync --locked
+.\.venv\Scripts\python.exe -m aftermess audit --help
+```
+
+### 检查最近一次提交
+
+只检查你信任的仓库。探测会执行仓库代码，缓存未命中时，改动说明、相关函数源码和调用示例会发送到你配置的接口。
+
+在当前 PowerShell 会话中设置三个环境变量。接口需支持 `/chat/completions` 和 JSON 响应。
+
+```powershell
+$env:AFTERMESS_BASE_URL = Read-Host '接口根地址（含版本前缀）'
+$env:AFTERMESS_MODEL = Read-Host '模型标识'
+$env:AFTERMESS_API_KEY = Read-Host '接口密钥' -MaskInput
+
+$repo = Read-Host '待检查仓库的路径'
+$explanation = Read-Host '改动说明原文'
+.\.venv\Scripts\python.exe -m aftermess audit "$repo" 'HEAD~1' 'HEAD' "$explanation"
+```
+
+要检查其他提交，把 `HEAD~1` 和 `HEAD` 分别换成改动前、改动后的提交号。
