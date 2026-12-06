@@ -1,0 +1,294 @@
+"""Data exchanged by the static scanner, planner and two-revision runner."""
+
+import math
+import re
+from collections.abc import Collection, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
+from typing import Literal, TypedDict
+
+
+@dataclass(frozen=True)
+class Definition:
+    file: str
+    line: int
+    signature: str
+    source: str
+
+
+@dataclass(frozen=True)
+class CallSite:
+    revision: str
+    file: str
+    line: int
+    expression: str
+
+
+@dataclass(frozen=True)
+class Target:
+    id: str
+    function: str
+    old: Definition | None
+    new: Definition | None
+    call_sites: tuple[CallSite, ...] = ()
+    tests: tuple[CallSite, ...] = ()
+
+
+@dataclass(frozen=True)
+class Context:
+    old: str
+    new: str
+    diff: str
+    targets: tuple[Target, ...]
+    skipped: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Claim:
+    id: str
+    quote: str
+    kind: Literal["fix", "unchanged"]
+    target: str
+    scope: str
+    property: str
+
+
+@dataclass(frozen=True)
+class Mutation:
+    path: str
+    op: str
+
+    def parts(self) -> tuple[str | int, ...]:
+        """Paths select JSON items, e.g. args[0].text or kwargs.options[2]."""
+        if not re.fullmatch(r"(?:args\[[0-9]+\]|kwargs\.\w+)(?:\[[0-9]+\]|\.\w+)*", self.path):
+            raise ValueError(f"Invalid mutation path: {self.path}")
+        return tuple(
+            int(index) if index else name
+            for name, index in re.findall(r"(\w+)|\[([0-9]+)\]", self.path)
+        )
+
+
+@dataclass(frozen=True)
+class Check:
+    op: str
+    value: object = None
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One seed. Ordinary usage has a target and no associated claim."""
+
+    target: str | None = None
+    claim_id: str | None = None
+    adapter: str = "direct"
+    args: list = field(default_factory=list)
+    kwargs: dict = field(default_factory=dict)
+    mutations: tuple[Mutation, ...] = ()
+    observe: str = "return"
+    check: Check | None = None
+
+
+@dataclass(frozen=True)
+class Probe:
+    """One concrete input, retaining the source plan and the applied mutation."""
+
+    plan: Plan
+    args: list
+    kwargs: dict
+    mutation: Mutation | None = None
+
+
+class Observation(TypedDict):
+    stdout: str
+    exception: str | None
+    message: str | None
+    exit_code: int
+    timeout: bool
+
+
+@dataclass(frozen=True)
+class Pair:
+    name: str
+    old: list[Observation]
+    new: list[Observation]
+    stable: bool
+    observed: str
+    message_differs: bool
+    python_executable: str
+    python_version: str
+
+
+@dataclass(frozen=True)
+class Finding:
+    kind: Literal["not_fixed", "side_effect"]
+    probe: Probe
+    evidence: Pair
+    claim: Claim | None
+
+
+@dataclass(frozen=True)
+class Card:
+    finding: Finding
+    description: str
+
+
+@dataclass(frozen=True)
+class Label:
+    probe: str
+    kind: Literal["not_fixed", "side_effect"]
+
+
+@dataclass(frozen=True)
+class Score:
+    matched: int
+    missed: int
+    unlabelled: int
+
+
+def _object(value: object, allowed: set[str]) -> dict:
+    if not isinstance(value, dict) or value.keys() - allowed:
+        raise ValueError(f"Expected an object with fields from {sorted(allowed)}")
+    return value
+
+
+def _list(value: object, name: str) -> list:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list")
+    return value
+
+
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+def _choice(value: object, name: str, allowed: set[str]) -> str:
+    text = _text(value, name)
+    if text not in allowed:
+        raise ValueError(f"Unknown {name}: {text}")
+    return text
+
+
+def parse_announced_fields(data: dict) -> tuple[str, ...]:
+    """Read the declaration independently, including when there are no claims."""
+    _object(data, {"claims", "announced_fields"})
+    values = _list(data.get("announced_fields", []), "announced_fields")
+    return tuple(_text(v, "announced field") for v in values)
+
+
+def parse_claims(
+    data: dict, *, explanation: str | None = None, targets: Collection[str] | None = None
+) -> list[Claim]:
+    """Validate the envelope and, when supplied, bind quotes and target IDs to the input."""
+    parse_announced_fields(data)
+    seen = set()
+    claims = []
+    for row in _list(data.get("claims"), "claims"):
+        names = {"id", "quote", "kind", "target", "scope", "property"}
+        _object(row, names)
+        fields = {name: _text(row.get(name), name) for name in names}
+        _choice(fields["kind"], "kind", {"fix", "unchanged"})
+        claim = Claim(**fields)
+        if claim.id in seen:
+            raise ValueError(f"Duplicate claim id: {claim.id}")
+        if explanation is not None and claim.quote not in explanation:
+            raise ValueError(f"Quote not found in explanation: {claim.id}")
+        if targets is not None and claim.target not in targets:
+            raise ValueError(f"Unknown target: {claim.target}")
+        seen.add(claim.id)
+        claims.append(claim)
+    return claims
+
+
+def _parse_check(raw: object) -> Check:
+    row = _object(raw, {"op", "value"})
+    op = _choice(
+        row.get("op"), "check", {"equals", "contains", "not_contains", "no_error", "unchanged"}
+    )
+    if ("value" in row) != (op in {"equals", "contains", "not_contains"}):
+        raise ValueError(f"Incompatible value field for check {op}")
+    return Check(op, deepcopy(row.get("value")))
+
+
+def _parse_mutation(raw: object) -> Mutation:
+    row = _object(raw, {"path", "op"})
+    path = _text(row.get("path"), "mutation path")
+    op = _choice(
+        row.get("op"),
+        "mutation",
+        {"space", "quote", "quote_path", "upper", "lower", "nest", "escape"},
+    )
+    mutation = Mutation(path, op)
+    mutation.parts()
+    return mutation
+
+
+def _validate_json(value: object) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("Object keys must be strings")
+            _validate_json(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_json(item)
+    elif value is None or isinstance(value, (str, bool, int)):
+        return
+    elif not isinstance(value, float) or not math.isfinite(value):
+        raise ValueError("Expected a JSON value")
+
+
+def parse_plans(
+    data: dict, *, claims: Sequence[Claim] | None = None, targets: Collection[str] | None = None
+) -> list[Plan]:
+    """Parse data-only plans. An ordinary input references its target directly."""
+    _object(data, {"plans"})
+    _validate_json(data)
+    by_id = {c.id: c for c in claims or ()}
+    plans = []
+    for raw in _list(data.get("plans"), "plans"):
+        row = _object(
+            raw,
+            {"target", "claim_id", "adapter", "args", "kwargs", "mutations", "observe", "check"},
+        )
+        target = row.get("target")
+        claim_id = row.get("claim_id")
+        if claim_id is not None:
+            _text(claim_id, "claim_id")
+            if claims is not None:
+                if claim_id not in by_id:
+                    raise ValueError(f"Unknown claim id: {claim_id}")
+                linked = by_id[claim_id].target
+                if target is not None and target != linked:
+                    raise ValueError(f"Target differs from claim: {claim_id}")
+                target = linked
+        if target is not None or claim_id is None or targets is not None:
+            _text(target, "target")
+            if targets is not None and target not in targets:
+                raise ValueError(f"Unknown target: {target}")
+        args = _list(row.get("args", []), "args")
+        kwargs = row.get("kwargs", {})
+        if not isinstance(kwargs, dict):
+            raise ValueError("kwargs must be an object")
+        adapter = _choice(row.get("adapter", "direct"), "adapter", {"direct", "sequence", "mock"})
+        observe = _choice(
+            row.get("observe", "return"), "observe", {"return", "stdout", "exception", "calls"}
+        )
+        mutations = _list(row.get("mutations", []), "mutations")
+        check = row.get("check")
+        if claim_id is not None or check is not None:
+            check = _parse_check(check)
+        plans.append(
+            Plan(
+                target=target,
+                claim_id=claim_id,
+                adapter=adapter,
+                args=deepcopy(args),
+                kwargs=deepcopy(kwargs),
+                mutations=tuple(_parse_mutation(m) for m in mutations),
+                observe=observe,
+                check=check,
+            )
+        )
+    return plans

@@ -1,0 +1,238 @@
+"""Run trusted scripts against two isolated revisions. A worktree is not a sandbox."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Iterable
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ._git import git, repository, resolve_commit
+from .schema import Observation, Pair
+
+TIMEOUT = 10
+
+# Preserve the actual exception class even for multiline messages and chained errors.
+LAUNCHER = """
+import json, os, runpy, sys
+from pathlib import Path
+script, error_file, repo = sys.argv[1:]
+sys.argv = [script]
+# Editable installs can put the live checkout ahead of a revision or mask a deletion.
+live = {Path(repo), Path(repo) / "src"}
+sys.path[:] = [p for p in sys.path if Path(p).resolve() not in live]
+src = Path(os.environ["PYTHONPATH"]) / "src"
+if src.is_dir():
+    sys.path.insert(1, str(src))
+try:
+    runpy.run_path(script, run_name="__main__")
+except BaseException as exc:
+    if not isinstance(exc, SystemExit) or exc.code not in (None, 0):
+        Path(error_file).write_text(json.dumps([type(exc).__name__, str(exc)]), encoding="utf-8")
+    raise
+"""
+
+
+def select_python(repo: Path, requested: str | Path | None = None) -> Path:
+    """Keep virtual environment symlinks intact when making the path absolute."""
+    if requested is not None:
+        path = Path(requested).expanduser()
+        if not path.is_file():
+            found = shutil.which(os.path.expanduser(requested))
+            if not found:
+                raise ValueError(f"--python 找不到可执行文件 {requested}")
+            path = Path(found)
+        return path.absolute()
+
+    relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    for name in (".venv", "venv"):
+        candidate = repo / name / relative
+        if candidate.is_file():
+            return candidate
+    return Path(sys.executable)
+
+
+def _child_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "AFTERMESS_"))}
+
+
+def python_info(executable: Path) -> dict[str, str]:
+    # Ask the selected interpreter, independently of the runner and its installed packages.
+    result = subprocess.run(
+        [
+            executable,
+            "-I",
+            "-B",
+            "-S",
+            "-c",
+            "import json, sys; print(json.dumps([sys.executable, sys.version.split()[0]]))",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=TIMEOUT,
+        env=_child_env(),
+    )
+    if result.returncode:
+        raise ValueError(
+            f"无法获取 Python 版本 {executable}: {result.stderr.decode(errors='replace').strip()}"
+        )
+    try:
+        path, version = json.loads(result.stdout)
+        if tuple(map(int, version.split(".")[:2])) < (3, 11):
+            raise ValueError
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f"需要 Python 3.11+ 解释器 {executable}") from exc
+    return {"python_executable": path, "python_version": version}
+
+
+def stop_process(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=5
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=5)
+
+
+def run_once(script: Path, tree: Path, python: Path, repo: Path) -> Observation:
+    env = _child_env()
+    env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    with TemporaryDirectory(dir=tree.parent) as folder:
+        temp = Path(folder)
+        cwd = temp / "cwd"
+        cwd.mkdir()
+        env.update(TMPDIR=folder, TEMP=folder, TMP=folder)
+        error_file = temp / "error.json"
+        output = temp / "stdout"
+        timed_out = False
+        with (
+            output.open("wb") as stream,
+            subprocess.Popen(
+                [python, "-B", "-P", "-u", "-c", LAUNCHER, script, error_file, repo],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+            ) as proc,
+        ):
+            try:
+                proc.wait(timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                stop_process(proc)
+            except BaseException:
+                stop_process(proc)
+                raise
+        exception = message = None
+        if not timed_out and error_file.is_file():
+            exception, message = json.loads(error_file.read_bytes())
+        return {
+            "stdout": output.read_bytes().decode("utf-8", "replace"),
+            "exception": exception,
+            "message": message,
+            "exit_code": proc.returncode,
+            "timeout": timed_out,
+        }
+
+
+def repeat(script: Path, repo: Path, tree: Path, sha: str, python: Path) -> list[Observation]:
+    runs = []
+    for _ in range(2):
+        # A probe may write next to a module even with an isolated working directory.
+        state = git(
+            tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all"
+        )
+        if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
+            git(repo, "worktree", "remove", "--force", str(tree))
+            git(repo, "worktree", "add", "--detach", str(tree), sha)
+        runs.append(run_once(script, tree, python, repo))
+    return runs
+
+
+def outcome(run: Observation) -> tuple[str, str | None]:
+    if run["timeout"]:
+        return ("timeout", None)
+    if run["exception"]:
+        return ("error", run["exception"])
+    if run["exit_code"]:
+        return ("error", f"exit {run['exit_code']}")
+    return ("stdout", run["stdout"])
+
+
+def summarize(old: list[Observation], new: list[Observation]) -> dict:
+    left, right = outcome(old[0]), outcome(new[0])
+    stable = left == outcome(old[1]) and right == outcome(new[1])
+    if any(r["timeout"] for r in old + new):
+        observed = "timeout"
+    elif not stable:
+        observed = "unstable"
+    elif left != right:
+        observed = "changed"
+    elif left[0] == "error":
+        observed = "error"
+    else:
+        observed = "unchanged"
+    messages = {r["message"] for r in old + new if r["exception"]}
+    return {
+        "old": old,
+        "new": new,
+        "stable": stable,
+        "observed": observed,
+        "message_differs": len(messages) > 1,
+    }
+
+
+def run_pair(
+    repo: Path,
+    old: str,
+    new: str,
+    probes: Iterable[Path],
+    *,
+    python: str | Path | None = None,
+    worktrees_dir: Path | None = None,
+) -> list[Pair]:
+    """Run each script twice at each revision, with no ancestry or case-file requirement.
+
+    Preserve all observations, including timeouts and unstable runs, for diagnostics.
+    Each input is a path to a trusted, already rendered script.
+    """
+    scripts = [Path(p).resolve(strict=True) for p in probes]
+    if any(not p.is_file() for p in scripts):
+        raise ValueError("Each probe must be a file")
+    if len({p.name for p in scripts}) != len(scripts):
+        raise ValueError("Probe filenames must be unique")
+    repo = repository(repo)
+    revisions = (resolve_commit(repo, old), resolve_commit(repo, new))
+    executable = select_python(repo, python)
+    interpreter = python_info(executable)
+    if not scripts:
+        return []
+    if worktrees_dir is not None:
+        worktrees_dir = Path(worktrees_dir).resolve()
+        worktrees_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    with TemporaryDirectory(dir=worktrees_dir) as folder, ExitStack() as stack:
+        trees = (Path(folder) / "old", Path(folder) / "new")
+        for tree, sha in zip(trees, revisions, strict=True):
+            git(repo, "worktree", "add", "--detach", str(tree), sha)
+            stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
+        for script in scripts:
+            before = repeat(script, repo, trees[0], revisions[0], executable)
+            after = repeat(script, repo, trees[1], revisions[1], executable)
+            results.append(Pair(name=script.name, **interpreter, **summarize(before, after)))
+    return results
