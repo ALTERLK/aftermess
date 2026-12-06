@@ -86,6 +86,7 @@ class Plan:
     mutations: tuple[Mutation, ...] = ()
     observe: str = "return"
     check: Check | None = None
+    receiver: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -124,18 +125,20 @@ class Finding:
     probe: Probe
     evidence: Pair
     claim: Claim | None
+    cause: str = ""
 
 
 @dataclass(frozen=True)
 class Card:
     finding: Finding
     description: str
+    function: str = ""
 
 
 @dataclass(frozen=True)
 class Label:
     probe: str
-    kind: Literal["not_fixed", "side_effect"]
+    kind: Literal["not_fixed", "side_effect", "wrong_reason"]
 
 
 @dataclass(frozen=True)
@@ -250,7 +253,17 @@ def parse_plans(
     for raw in _list(data.get("plans"), "plans"):
         row = _object(
             raw,
-            {"target", "claim_id", "adapter", "args", "kwargs", "mutations", "observe", "check"},
+            {
+                "target",
+                "claim_id",
+                "adapter",
+                "args",
+                "kwargs",
+                "mutations",
+                "observe",
+                "check",
+                "receiver",
+            },
         )
         target = row.get("target")
         claim_id = row.get("claim_id")
@@ -275,6 +288,9 @@ def parse_plans(
         observe = _choice(
             row.get("observe", "return"), "observe", {"return", "stdout", "exception", "calls"}
         )
+        receiver = row.get("receiver")
+        if receiver is not None:
+            _object(receiver, {"args", "kwargs", "attrs"})
         mutations = _list(row.get("mutations", []), "mutations")
         check = row.get("check")
         if claim_id is not None or check is not None:
@@ -289,6 +305,7 @@ def parse_plans(
                 mutations=tuple(_parse_mutation(m) for m in mutations),
                 observe=observe,
                 check=check,
+                receiver=deepcopy(receiver),
             )
         )
     return plans

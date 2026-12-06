@@ -107,8 +107,12 @@ def stop_process(proc: subprocess.Popen) -> None:
     proc.wait(timeout=5)
 
 
-def run_once(script: Path, tree: Path, python: Path, repo: Path) -> Observation:
+def run_once(
+    script: Path, tree: Path, python: Path, repo: Path, revision: str | None = None
+) -> Observation:
     env = _child_env()
+    if revision is not None:
+        env["AFTERMESS_REVISION"] = revision
     env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     with TemporaryDirectory(dir=tree.parent) as folder:
         temp = Path(folder)
@@ -160,7 +164,7 @@ def repeat(script: Path, repo: Path, tree: Path, sha: str, python: Path) -> list
         if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
             git(repo, "worktree", "remove", "--force", str(tree))
             git(repo, "worktree", "add", "--detach", str(tree), sha)
-        runs.append(run_once(script, tree, python, repo))
+        runs.append(run_once(script, tree, python, repo, sha))
     return runs
 
 
@@ -226,9 +230,12 @@ def run_pair(
         worktrees_dir = Path(worktrees_dir).resolve()
         worktrees_dir.mkdir(parents=True, exist_ok=True)
     results = []
-    with TemporaryDirectory(dir=worktrees_dir) as folder, ExitStack() as stack:
-        trees = (Path(folder) / "old", Path(folder) / "new")
-        for tree, sha in zip(trees, revisions, strict=True):
+    with ExitStack() as stack:
+        trees = []
+        for side, sha in zip(("old", "new"), revisions, strict=True):
+            folder = stack.enter_context(TemporaryDirectory(dir=worktrees_dir, prefix=side + "-"))
+            tree = Path(folder) / repo.name
+            trees.append(tree)
             git(repo, "worktree", "add", "--detach", str(tree), sha)
             stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
         for script in scripts:
