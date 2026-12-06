@@ -1,0 +1,130 @@
+{
+  "source": {
+    "case": "c13_keelson_68a87f9",
+    "probe": "p05.py",
+    "record": "actual.json",
+    "derivation": "只将新版标准输出末尾的 CRLF 换成 LF。",
+    "original": {
+      "old": [
+        {
+          "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "new": [
+        {
+          "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "stable": true,
+      "observed": "unchanged",
+      "message_differs": false
+    }
+  },
+  "category": "line_endings",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "模拟连续六次 `python -V` 都返回 `ok`，再请求小写参数的 `python -v`。",
+  "input": {
+    "target": "Agent._execute_tool_call",
+    "adapter": "sequence",
+    "args": [
+      {
+        "args": [
+          "run_shell",
+          {
+            "command": "python -V"
+          }
+        ],
+        "repeat": 6
+      },
+      {
+        "args": [
+          "run_shell",
+          {
+            "command": "python -v"
+          }
+        ]
+      }
+    ],
+    "kwargs": {},
+    "receiver": {
+      "attrs": {
+        "_external_tools": {
+          "run_shell": {
+            "$return": "ok"
+          }
+        },
+        "_loop_window": [],
+        "_loop_guard_hits": 0
+      }
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p05.py",
+    "old": [
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

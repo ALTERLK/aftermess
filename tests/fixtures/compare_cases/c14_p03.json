@@ -1,0 +1,80 @@
+{
+  "source": {
+    "case": "c14_keelson_d729001",
+    "probe": "p03.py",
+    "record": "actual.json"
+  },
+  "category": "not_fixed",
+  "expected": {
+    "card": true,
+    "kind": "not_fixed"
+  },
+  "usage": "claim",
+  "claim": {
+    "id": "k1",
+    "quote": "Such a command is now written to a temporary batch file and run line by\nline (with call in front of .cmd/.bat programs, so the batch does not end\nat the first one).",
+    "kind": "fix",
+    "target": "_run_shell",
+    "scope": "批处理中的带引号程序路径",
+    "property": "执行批处理程序后仍能继续下一行。"
+  },
+  "announced_fields": [],
+  "input_description": "给模拟 Windows 终端传入两行，第一行是 `\"C:\\Dev Tools\\build.cmd\" release`，第二行是 `echo done`，批处理文件位于该带空格的路径。",
+  "input": {
+    "target": "_run_shell",
+    "adapter": "mock",
+    "args": [
+      {
+        "command": "\"C:\\Dev Tools\\build.cmd\" release\necho done"
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return",
+    "claim_id": "k1",
+    "check": {
+      "op": "contains",
+      "value": "call "
+    }
+  },
+  "pair": {
+    "name": "p03.py",
+    "old": [
+      {
+        "stdout": "('ok', '\"C:\\\\Dev Tools\\\\build.cmd\" release\\necho done', '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('ok', '\"C:\\\\Dev Tools\\\\build.cmd\" release\\necho done', '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "('ok', '\"job.cmd\"', '@echo off\\n\"C:\\\\Dev Tools\\\\build.cmd\" release\\necho done\\n')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('ok', '\"job.cmd\"', '@echo off\\n\"C:\\\\Dev Tools\\\\build.cmd\" release\\necho done\\n')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

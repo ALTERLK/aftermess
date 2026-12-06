@@ -1,0 +1,67 @@
+{
+  "source": {
+    "case": "c04_keelson_a2abdd1",
+    "probe": "p03.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "给工具结果显示函数传入 `run_shell` 和两行文字 `Command failed (exit code 2)`、`Stderr: missing item`。",
+  "input": {
+    "target": "print_tool_result",
+    "adapter": "direct",
+    "args": [
+      "run_shell",
+      "Command failed (exit code 2)\nStderr: missing item"
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "stdout"
+  },
+  "pair": {
+    "name": "p03.py",
+    "old": [
+      {
+        "stdout": "'┌───────────────────────────── run_shell result ──────────────────────────────┐\\n│ Command failed (exit code 2)                                                │\\n│ Stderr: missing item                                                        │\\n└─────────────────────────────────────────────────────────────────────────────┘\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'┌───────────────────────────── run_shell result ──────────────────────────────┐\\n│ Command failed (exit code 2)                                                │\\n│ Stderr: missing item                                                        │\\n└─────────────────────────────────────────────────────────────────────────────┘\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "'    ✗ run_shell · Command failed (exit code 2)\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'    ✗ run_shell · Command failed (exit code 2)\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

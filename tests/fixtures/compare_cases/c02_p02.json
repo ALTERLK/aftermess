@@ -1,0 +1,80 @@
+{
+  "source": {
+    "case": "c02_cortex_70f1305",
+    "probe": "p02.py",
+    "record": "actual.json"
+  },
+  "category": "stream_chunks",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "分三次传入 `甲<abc`、`>乙`、`丙`，随后结束输入。",
+  "input": {
+    "target": "ThinkingStreamFilter.feed",
+    "adapter": "sequence",
+    "args": [
+      {
+        "args": [
+          "甲<abc"
+        ]
+      },
+      {
+        "args": [
+          ">乙"
+        ]
+      },
+      {
+        "args": [
+          "丙"
+        ]
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "['甲<abc', '>乙', '丙', '']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "['甲<abc', '>乙', '丙', '']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "['甲', '<abc>乙', '丙', '']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "['甲', '<abc>乙', '丙', '']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

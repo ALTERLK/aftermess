@@ -1,0 +1,84 @@
+{
+  "source": {
+    "case": "c03_keelson_c9eeda2",
+    "probe": "p08.py",
+    "record": "actual.json"
+  },
+  "category": "not_fixed",
+  "expected": {
+    "card": true,
+    "kind": "not_fixed"
+  },
+  "usage": "claim",
+  "claim": {
+    "id": "k1",
+    "quote": "Scrub traces at every escaping depth; re-record the demo traces",
+    "kind": "fix",
+    "target": "scrub",
+    "scope": "嵌套转义的路径",
+    "property": "路径别名在各层转义下均生效。"
+  },
+  "announced_fields": [],
+  "input_description": "给路径替换函数传入 `Q:\\lab\\a.txt` 的文本，每处分隔符为八个反斜杠，指定 `Q:\\lab` 的别名为 `/work`。",
+  "input": {
+    "target": "scrub",
+    "adapter": "direct",
+    "args": [
+      "Q:\\\\\\\\\\\\\\\\lab\\\\\\\\\\\\\\\\a.txt",
+      [
+        [
+          "Q:\\lab",
+          "/work"
+        ]
+      ]
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return",
+    "claim_id": "k1",
+    "check": {
+      "op": "contains",
+      "value": "/work"
+    }
+  },
+  "pair": {
+    "name": "p08.py",
+    "old": [
+      {
+        "stdout": "'Q:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\lab\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'Q:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\lab\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "'Q:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\lab\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'Q:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\lab\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "unchanged",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

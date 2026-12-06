@@ -1,0 +1,67 @@
+{
+  "source": {
+    "case": "c04_keelson_a2abdd1",
+    "probe": "p06.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "给工具结果显示函数传入 `run_shell` 和文字 `saved 3 rows`。",
+  "input": {
+    "target": "print_tool_result",
+    "adapter": "direct",
+    "args": [
+      "run_shell",
+      "saved 3 rows"
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "stdout"
+  },
+  "pair": {
+    "name": "p06.py",
+    "old": [
+      {
+        "stdout": "'┌───────────────────────────── run_shell result ──────────────────────────────┐\\n│ saved 3 rows                                                                │\\n└─────────────────────────────────────────────────────────────────────────────┘\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'┌───────────────────────────── run_shell result ──────────────────────────────┐\\n│ saved 3 rows                                                                │\\n└─────────────────────────────────────────────────────────────────────────────┘\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "'    ✓ run_shell · 12 chars\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'    ✓ run_shell · 12 chars\\n'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

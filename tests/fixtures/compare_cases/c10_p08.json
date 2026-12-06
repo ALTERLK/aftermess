@@ -1,0 +1,111 @@
+{
+  "source": {
+    "case": "c10_keelson_0a8a60f",
+    "probe": "p08.py",
+    "record": "actual.json"
+  },
+  "category": "missing_target",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "建立八个会话并把它们都设为忙碌，再申请创建第九个会话。",
+  "input": {
+    "target": "SessionManager.create",
+    "adapter": "mock",
+    "args": [],
+    "kwargs": {},
+    "receiver": {
+      "attrs": {
+        "_record": false,
+        "_max": 8,
+        "_sessions": {
+          "A": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "B": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "C": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "D": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "E": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "F": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "G": {
+            "$object": {
+              "busy": true
+            }
+          },
+          "H": {
+            "$object": {
+              "busy": true
+            }
+          }
+        }
+      }
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p08.py",
+    "old": [
+      {
+        "stdout": "",
+        "exception": "ModuleNotFoundError",
+        "message": "No module named 'agents.web.sessions'",
+        "exit_code": 1,
+        "timeout": false
+      },
+      {
+        "stdout": "",
+        "exception": "ModuleNotFoundError",
+        "message": "No module named 'agents.web.sessions'",
+        "exit_code": 1,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "",
+        "exception": "SessionLimitError",
+        "message": "all 8 sessions are busy",
+        "exit_code": 1,
+        "timeout": false
+      },
+      {
+        "stdout": "",
+        "exception": "SessionLimitError",
+        "message": "all 8 sessions are busy",
+        "exit_code": 1,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": true,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

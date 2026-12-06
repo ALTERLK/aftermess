@@ -1,0 +1,113 @@
+{
+  "source": {
+    "case": "c02_cortex_70f1305",
+    "probe": "p02.py",
+    "record": "actual.json",
+    "derivation": "仅截取原始两版输出的前两个分块，不包含第三次输入和结束时的输出。",
+    "original": {
+      "old": [
+        {
+          "stdout": "['甲<abc', '>乙', '丙', '']\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "['甲<abc', '>乙', '丙', '']\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "new": [
+        {
+          "stdout": "['甲', '<abc>乙', '丙', '']\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "['甲', '<abc>乙', '丙', '']\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "stable": true,
+      "observed": "changed",
+      "message_differs": false
+    }
+  },
+  "category": "stream_chunks",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "依次输入「甲<abc」和「>乙」，只取两次 feed 的返回值。",
+  "input": {
+    "target": "ThinkingStreamFilter.feed",
+    "adapter": "sequence",
+    "args": [
+      {
+        "args": [
+          "甲<abc"
+        ]
+      },
+      {
+        "args": [
+          ">乙"
+        ]
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "['甲<abc', '>乙']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "['甲<abc', '>乙']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "['甲', '<abc>乙']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "['甲', '<abc>乙']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}
