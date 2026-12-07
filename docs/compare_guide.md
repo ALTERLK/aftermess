@@ -1,16 +1,14 @@
 # 两版输出的离线比较
-Everett，先跑这组测试即可。它只读 [本地夹具](../tests/fixtures/compare_cases/)，不需要密钥、被测仓库或历史会话。
+用以下命令检查 22 条[本地样例](../tests/fixtures/compare_cases/)，不需要密钥、被测仓库或历史会话。
 ```powershell
 python -m pytest -q -rs tests/test_compare_contract.py
 ```
-任一函数仍为占位时，整组打印“等待实现”并跳过一次。两者就绪后，22 条样例分别报告结果。
-
-实现后跑全量测试时，请同步检查 [接口测试](../tests/test_interfaces.py) 和 [流程测试](../tests/test_pipeline.py) 里要求占位函数抛出 `NotImplementedError` 的断言。
-## 接口与建议顺序
-1. 先看 `Pair.old` 和 `Pair.new`。两侧各有两次观察，包含原始标准输出、异常类型和消息、退出码及超时标记。流程已排除不稳定和超时结果。
-2. `normalize(pair, claim, *, announced_fields=()) -> Pair | None` 接收原始记录、可选承诺和已声明字段名。先从换行与分块开始，再看新增字段和旧版缺少目标。返回可比较的记录，确实无需比较时返回 `None`。
-3. `compare(claim, probe, pair) -> Finding | None` 接收同一承诺、具体输入和归一化后的记录。有发现时保留 `probe`、`evidence` 和 `claim`，否则返回 `None`。
-4. 先试日常用法（`claim=None`）的 `side_effect`，再试带原句和 `probe.plan.check` 的 `not_fixed`。两版相同也可能违反修复承诺。
+## 复查顺序
+1. 先看 `Pair.old` 和 `Pair.new` 的两次运行。报告在 `diagnostics.unstable` 单列不稳定结果，在 `unavailable` 记录超时、缺失目标和离线保护拦截。
+2. `normalize(pair, claim, *, announced_fields=())` 返回保留原始证据和原因的 `NormalizedPair` 或 `None`。只处理下列四类噪音。`diagnostics.normalization` 记录过滤原因，包括没有出卡的探测。
+3. `compare(claim, probe, pair)` 返回 `Finding` 或 `None`。日常用法没有承诺。修复题按承诺编号和 `probe.plan.check` 核对内容，两版相同也参与比较。
+4. `diagnostics.candidates` 解释证据强弱和是否出卡。相同原因的发现合并，每次最多三张。卡片的 `normalization` 列出过滤原因，`raw` 保留过滤前的输出。
+5. 用[回归命令](../README.md#回归和离线复查)复查。选卡之后才读判定，按类别、调用形态和输出效果做一对一匹配。弱卡单列。强卡召回率为命中数除以强卡总数，精度为强卡命中数除以全部出卡数。
 ## 六组样例
 下列 JSON 摘录夹具中的输入和每版首次输出。字符串保留原始转义。反例可以在任一阶段排除。
 

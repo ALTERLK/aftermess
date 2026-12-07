@@ -150,7 +150,7 @@ def test_plan_only_retains_claims_variants_and_unusable_pairs(
         pipeline.audit(tmp_path, "a", "b", "Trim.", plan_only=True, **opts)
 
 
-def test_unimplemented_review_is_not_silently_treated_as_no_findings(
+def test_missing_observations_are_not_silently_treated_as_no_findings(
     monkeypatch, offline, tmp_path, review_context
 ):
     monkeypatch.setattr(pipeline.context, "collect", lambda *a: review_context)
@@ -162,7 +162,7 @@ def test_unimplemented_review_is_not_silently_treated_as_no_findings(
         ],
     )
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in [1, 2]]})
-    with pytest.raises(NotImplementedError, match="Everett"):
+    with pytest.raises(ValueError, match="two runs"):
         pipeline.audit(tmp_path, "before", "after", "test", **opts)
 
 

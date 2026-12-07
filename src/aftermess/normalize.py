@@ -1,15 +1,208 @@
-"""Interface for output normalization."""
+"""Remove only declared additions, chunk boundaries, missing targets and CRLF noise."""
 
-from .schema import Claim, Pair
+import ast
+import json
+import re
+from dataclasses import dataclass
+
+from .runner import outcome
+from .schema import Claim, Observation, Pair
+
+
+@dataclass(frozen=True)
+class NormalizedPair(Pair):
+    reasons: tuple[str, ...]
+    original: Pair
+    function: str = ""
+    removed_fields: tuple[str, ...] = ()
+
+
+def value(text: str):
+    """Read the harness JSON or a literal printed by an older probe. Never execute it."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        pass
+    try:
+        node = ast.parse(text.strip(), mode="eval")
+        # Python repr uses a bare nan for missing numeric measurements.
+        for part in ast.walk(node):
+            if isinstance(part, ast.Name) and part.id == "nan":
+                return ast.literal_eval(_Numbers().visit(node))
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError, RecursionError, TypeError, OverflowError):
+        return text
+
+
+class _Numbers(ast.NodeTransformer):
+    def visit_Name(self, node):
+        return ast.Constant(float("nan")) if node.id == "nan" else node
+
+
+def _lf(text):
+    return text.replace("\r\n", "\n")
+
+
+def _lines(data):
+    if isinstance(data, str):
+        return _lf(data)
+    if isinstance(data, dict):
+        return {k: _lines(v) for k, v in data.items()}
+    if isinstance(data, (tuple, list)):
+        return type(data)(_lines(v) for v in data)
+    return data
+
+
+def _remove_added(old, new, fields, removed, path=()):
+    """Prune additions only at corresponding nodes. Preserve edits to existing fields."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        kept = {}
+        for k, v in new.items():
+            key = (*path, str(k))
+            if k not in old and (k in fields or ".".join(key) in fields):
+                removed.add(".".join(key))
+            elif k in old:
+                kept[k] = _remove_added(old[k], v, fields, removed, key)
+            else:
+                kept[k] = v
+        return kept
+    if isinstance(old, (list, tuple)) and type(old) is type(new):
+        return type(new)(
+            _remove_added(old[i], v, fields, removed, path) if i < len(old) else v
+            for i, v in enumerate(new)
+        )
+    return new
+
+
+def _chunks(a, b):
+    return (
+        isinstance(a, (tuple, list))
+        and type(a) is type(b)
+        and a
+        and b
+        and a != b
+        and all(isinstance(x, str) for x in (*a, *b))
+        and "".join(a) == "".join(b)
+    )
+
+
+def _missing(run: Observation, function: str) -> bool:
+    msg = run["message"] or ""
+    error = run["exception"]
+    if error == "ImportError" and msg == "Target unavailable in this revision":
+        return True
+    source, _, name = function.rpartition(":")
+    if error == "ImportError":
+        attr = re.search(r"cannot import name ['\"]([^'\"]+)['\"]", msg)
+        return bool(attr and attr[1] == name.split(".")[-1])
+    if error == "AttributeError":
+        attr = re.search(r"has no attribute ['\"]([^'\"]+)['\"]", msg)
+        owner = re.search(r"'([^']+)' (?:object )?has no attribute", msg)
+        if "." in name and owner and owner[1].split(".")[-1] != name.split(".")[-2]:
+            return False
+        return bool(attr and attr[1] == name.split(".")[-1])
+    if error == "ModuleNotFoundError":
+        module = re.fullmatch(r"No module named '([^']+)'", msg)
+        path = source.removeprefix("src/").removesuffix(".py").replace("/", ".")
+        return bool(module and (not path or (path + ".").startswith(module[1] + ".")))
+    return False
+
+
+def unavailable(pair: Pair, function: str = "") -> str:
+    """A failed observation cannot establish an old or new behavior."""
+    if not pair.stable or pair.observed == "unstable":
+        return "不稳定"
+    for side, runs in (("旧版", pair.old), ("新版", pair.new)):
+        if not runs:
+            return side + "无结果"
+        if any(run["timeout"] for run in runs):
+            return "超时"
+        if any(r != runs[0] for r in runs[1:]):
+            return "不稳定"
+        if any(
+            "Blocked by local offline run:" in (run[key] or "")
+            for run in runs
+            for key in ("stdout", "message")
+        ):
+            return side + "无结果（离线保护）"
+    if pair.observed == "timeout":
+        return "超时"
+    if _missing(pair.old[0], function):
+        return "旧版没有该函数"
+    return ""
+
+
+def _render(data, original):
+    if original == data and isinstance(data, str):
+        return original
+    end = "\n" if original.endswith("\n") else ""
+    try:
+        json.loads(original)
+    except (ValueError, RecursionError):
+        return repr(data) + end
+    return json.dumps(data, ensure_ascii=False) + end
 
 
 def normalize(
-    pair: Pair, claim: Claim | None, *, announced_fields: tuple[str, ...] = ()
-) -> Pair | None:
-    """Return comparable observations or None when the pair cannot be used.
+    pair: Pair,
+    claim: Claim | None,
+    *,
+    announced_fields: tuple[str, ...] = (),
+    function: str = "",
+    stream: bool | None = None,
+    reasons: list[str] | None = None,
+) -> NormalizedPair | None:
+    """Keep raw observations intact and expose reasons even for discarded pairs."""
+    notes = []
+    skip = unavailable(pair, function or (claim.target if claim else ""))
+    if skip:
+        if reasons is not None:
+            reasons.append(skip)
+        return None
 
-    Inputs are the original runs, an optional claim and declared new fields.
-    Windows output uses CRLF (\\r\\n). Differences in line endings are noise.
-    Ordinary usage can have no claim, for example normalize(pair, None).
-    """
-    raise NotImplementedError("这一步由 Everett 来写")
+    def clean(run):
+        text = _lf(run["stdout"])
+        msg = _lf(run["message"]) if run["message"] else run["message"]
+        if text != run["stdout"] or msg != run["message"]:
+            notes.append("CRLF 换行")
+        if "\\r\\n" in text:
+            raw = value(text)
+            fixed = _lines(raw)
+            if repr(fixed) != repr(raw):
+                notes.append("CRLF 换行")
+                text = _render(fixed, text)
+        return {**run, "stdout": text, "message": msg}
+
+    old, new = [clean(r) for r in pair.old], [clean(r) for r in pair.new]
+    removed_fields = set()
+    if outcome(old[0])[0] == outcome(new[0])[0] == "stdout":
+        for a, b in zip(old, new, strict=True):
+            if a["stdout"] == b["stdout"]:
+                continue
+            left, right = value(a["stdout"]), value(b["stdout"])
+            if announced_fields:
+                removed = set()
+                right = _remove_added(left, right, set(announced_fields), removed)
+                if removed:
+                    removed_fields.update(removed)
+                    notes.extend("已声明的新字段 " + k for k in sorted(removed))
+                    b["stdout"] = (
+                        a["stdout"] if repr(left) == repr(right) else _render(right, b["stdout"])
+                    )
+            if stream is not False and _chunks(left, right):
+                notes.append("流式分块边界")
+                b["stdout"] = a["stdout"]
+    unique = tuple(dict.fromkeys(notes))
+    if reasons is not None:
+        reasons.extend(unique)
+    return NormalizedPair(
+        **{
+            **vars(pair),
+            "old": old,
+            "new": new,
+            "reasons": unique,
+            "original": pair,
+            "function": function,
+            "removed_fields": tuple(sorted(removed_fields)),
+        }
+    )

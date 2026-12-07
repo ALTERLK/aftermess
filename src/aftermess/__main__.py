@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
@@ -33,13 +34,19 @@ def main(argv: list[str] | None = None, **options) -> int:
     batch = commands.add_parser("regression", parents=[common], help="Review c01 through c16")
     batch.add_argument("cases", nargs="?", type=Path, default=cases)
     batch.add_argument("--case", action="append", dest="ids", help="Select a case, repeatable")
+    batch.add_argument(
+        "--from-plan",
+        type=Path,
+        help="Review a saved regression --plan-only report without calling a provider or running probes",
+    )
     args = parser.parse_args(argv)
     options.setdefault("python", args.python)
     options.setdefault("cache_dir", args.cache_dir)
     if args.plan_only:
         options["plan_only"] = True
     try:
-        with model.local_settings(Path(".env")):
+        offline = args.action == "regression" and args.from_plan is not None
+        with nullcontext() if offline else model.local_settings(Path(".env")):
             result = _run(args, cases, options)
     except (
         OSError,
@@ -57,17 +64,25 @@ def main(argv: list[str] | None = None, **options) -> int:
 
 def _run(args, cases: Path, options: dict) -> dict:
     if args.action == "audit":
-        selected = pipeline.audit(args.repo, args.old, args.new, args.explanation, **options)
+        log = pipeline.Diagnostics()
+        selected = pipeline.audit(
+            args.repo, args.old, args.new, args.explanation, diagnostics=log, **options
+        )
         if isinstance(selected, pipeline.PlanReport):
             return selected.as_dict()
-        return {"cards": [cards.as_dict(c) for c in selected]}
+        result = {"cards": [cards.as_dict(c) for c in selected]}
+        if log.as_dict():
+            result["diagnostics"] = log.as_dict()
+        return result
     if args.action == "case":
         if args.case.is_dir():
             case = regression.run_case(args.case, **options)
         else:
             case = regression.evaluate(cases, case_ids=[str(args.case)], **options).cases[0]
         return case.as_dict()
-    return regression.evaluate(args.cases, case_ids=args.ids, **options).as_dict()
+    return regression.evaluate(
+        args.cases, case_ids=args.ids, from_plan=args.from_plan, **options
+    ).as_dict()
 
 
 if __name__ == "__main__":

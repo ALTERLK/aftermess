@@ -80,7 +80,13 @@ def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp
     assert result == 0
     assert json.loads(capsys.readouterr().out) == {"cards": []}
     audit.assert_called_once_with(
-        tmp_path, "a", "b", "an explanation", python="other", cache_dir=tmp_path
+        tmp_path,
+        "a",
+        "b",
+        "an explanation",
+        python="other",
+        cache_dir=tmp_path,
+        diagnostics=pipeline.Diagnostics(),
     )
 
 
@@ -159,4 +165,53 @@ def test_plan_only_case_and_regression_skip_labels_and_review(box, offline, monk
     assert cli.main(["regression", "--case", "c01", "--plan-only"], **opts) == 0
     assert json.loads(capsys.readouterr().out) == {"cases": [report]}
     assert opts["provider"].call_count == 2
+    fail.assert_not_called()
+
+
+def test_cached_regression_matches_fresh_run_and_rejects_incomplete_data(
+    box, offline, monkeypatch, capsys
+):
+    before = box.commit("def label(x): return x\n", "Before")
+    after = box.commit("def label(x): return x.upper()\n", "After")
+    root = box.root / "cases"
+    case = root / "c01_demo"
+    case.mkdir(parents=True)
+    (case / "meta.yaml").write_text(
+        f"repo: '{box.repo.as_posix()}'\nparent: {before}\ncommit: {after}\n", encoding="utf-8"
+    )
+    (case / "explanation.md").write_text("Description", encoding="utf-8")
+    (case / "verdict.yaml").write_text("card_valid: no\nmismatches: []\n", encoding="utf-8")
+    opts = offline(
+        {"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in ["value", "A"]]}
+    )
+    args = ["regression", str(root), "--case", "c01"]
+    assert cli.main([*args, "--plan-only"], **opts) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert cli.main(args, **opts) == 0
+    fresh = json.loads(capsys.readouterr().out)
+    assert fresh["totals"]["unlabelled"] == 1
+    assert fresh["cases"][0]["cards"][0]["kind"] == "side_effect"
+    opts["provider"].assert_called()
+    assert opts["provider"].call_count == 2
+    cache = box.root / "observations.json"
+    args += ["--from-plan", str(cache)]
+    fail = Mock(side_effect=AssertionError("unexpected provider or script execution"))
+    monkeypatch.setattr(pipeline, "audit", fail)
+    monkeypatch.setattr(model, "_post", fail)
+    monkeypatch.setattr(model, "local_settings", fail)
+    cache.write_text(json.dumps(report), encoding="utf-8")
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == fresh
+    for error, alter in [
+        ("revisions", lambda r: r.update(new="another")),
+        ("input", lambda r: r["plans"][0]["probes"][0].update(args=["different"])),
+        ("Incomplete", lambda r: r["plans"][1].update(probes=[])),
+        ("observations", lambda r: r["plans"][0]["probes"][0]["result"].update(stable=False)),
+        ("repetition", lambda r: r["plans"][0]["probes"][0]["result"]["new"].pop()),
+    ]:
+        raw = json.loads(json.dumps(report))
+        alter(raw["cases"][0])
+        cache.write_text(json.dumps(raw), encoding="utf-8")
+        assert cli.main(args) == 1
+        assert error in capsys.readouterr().err
     fail.assert_not_called()

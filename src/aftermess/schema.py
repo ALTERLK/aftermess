@@ -152,6 +152,9 @@ class Finding:
     evidence: Pair
     claim: Claim | None
     cause: str = ""
+    support: str = ""
+    priority: int = 0
+    group: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,11 @@ class Card:
 class Label:
     probe: str
     kind: Literal["not_fixed", "side_effect", "wrong_reason"]
+    strength: Literal["strong", "weak"] = "strong"
+    note: str = ""
+    source: str = ""
+    old: Observation | None = None
+    new: Observation | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,10 @@ class Score:
     matched: int
     missed: int
     unlabelled: int
+    hits: tuple[dict, ...] = ()
+    misses: tuple[str, ...] = ()
+    false_positives: tuple[str, ...] = ()
+    weak_hits: tuple[dict, ...] = ()
 
 
 def _object(value: object, allowed: set[str]) -> dict:
