@@ -1,4 +1,4 @@
-"""Remove only declared additions, chunk boundaries, missing targets and CRLF noise."""
+"""Separate unavailable observations from differences in output content."""
 
 import ast
 import json
@@ -108,10 +108,49 @@ def _missing(run: Observation, function: str) -> bool:
     return False
 
 
+def environment_error(run: Observation) -> str:
+    """Group setup failures without suppressing arbitrary value or type errors."""
+    kind = run["exception"] or ""
+    message = run["message"] or ""
+    if kind in {"FileNotFoundError", "NotADirectoryError", "IsADirectoryError"}:
+        return "文件不可用"
+    if kind in {"ModuleNotFoundError", "ImportError"}:
+        return "导入失败"
+    if kind == "TypeError" and re.search(
+        r"unexpected keyword argument|missing .*required (?:positional|keyword-only) argument"
+        r"|takes .* (?:positional )?arguments? but .* (?:was|were) given"
+        r"|got multiple values for argument|positional-only arguments? passed as keyword"
+        r"|takes no (?:keyword )?arguments|too many positional arguments",
+        message,
+    ):
+        return "调用签名不匹配"
+    if (
+        re.search(r"Missing(?:APIKey|Credential|Config|Setting|Environment|Token)", kind, re.I)
+        or kind == "KeyError"
+        and re.fullmatch(
+            r"[A-Z0-9_]*(?:API_KEY|TOKEN|SECRET|CONFIG|PASSWORD|CREDENTIALS)", message.strip("'\"")
+        )
+        or kind
+        and re.search(
+            r"(?:missing|required|must (?:supply|set)|not configured).{0,35}(?:api[_ -]?key|credentials?|environment variable|config(?:uration)? file)"
+            r"|(?:api[_ -]?key|credentials?|environment variable|config(?:uration)? file).{0,55}(?:missing|not (?:set|found|configured|provided)|required|must be set)",
+            message,
+            re.I,
+        )
+    ):
+        return "缺少配置"
+    return ""
+
+
 def unavailable(pair: Pair, function: str = "") -> str:
     """A failed observation cannot establish an old or new behavior."""
     if not pair.stable or pair.observed == "unstable":
         return "不稳定"
+    if pair.old and pair.new and pair.observed != "timeout":
+        runs = pair.old + pair.new
+        categories = {environment_error(r) for r in runs}
+        if len(categories) == 1 and "" not in categories and not any(r["timeout"] for r in runs):
+            return "无法评估：" + categories.pop()
     for side, runs in (("旧版", pair.old), ("新版", pair.new)):
         if not runs:
             return side + "无结果"

@@ -4,12 +4,12 @@ import asyncio
 import importlib
 import importlib.util
 import inspect
-import io
 import json
 import os
 from collections.abc import Iterator
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
+from tempfile import TemporaryFile
 from types import SimpleNamespace
 
 
@@ -83,8 +83,10 @@ def main(data):
     if config["mock"]:
         steps, receiver = _value([steps, receiver], calls)
     observe = config["observe"]
-    output = nullcontext() if observe == "stdout" else redirect_stdout(io.StringIO())
-    with output, asyncio.Runner() as loop:
+    with ExitStack() as stack, asyncio.Runner() as loop:
+        if observe != "stdout":
+            stream = stack.enter_context(TemporaryFile("w+", encoding="utf-8"))
+            stack.enter_context(redirect_stdout(stream))
         target = _load(binding, receiver)
         for step in steps:
             invoke = getattr(target.__self__, step["method"]) if "method" in step else target

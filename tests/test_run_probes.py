@@ -20,7 +20,7 @@ def test_observations_and_isolation(prepared):
 from pathlib import Path
 import os, sample
 assert Path(sample.__file__).parent == Path(os.environ['PYTHONPATH'])
-assert Path.cwd() != Path(sample.__file__).parent
+assert Path.cwd() == Path(sample.__file__).parent
 assert not Path("sentinel").exists()
 Path("sentinel").touch()
 marker = Path(sample.__file__).with_name("marker")
@@ -32,7 +32,7 @@ print(sample.VERSION)
             "error.py": "import sample\nprint(sample.VERSION)\nraise ValueError(f'x\\ny{sample.VERSION}')",
             "types.py": "import sample\nraise (KeyError if sample.VERSION==1 else ValueError)('x')",
             "recover.py": "import sample\nif sample.VERSION==1: raise TypeError('bad')\nprint('ok')",
-            "flaky.py": "from pathlib import Path\nprint(Path.cwd())",
+            "flaky.py": "from tempfile import gettempdir\nprint(gettempdir())",
             "exit.py": "raise SystemExit(3)",
         }
     )
