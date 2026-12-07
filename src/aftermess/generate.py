@@ -8,6 +8,9 @@ from pathlib import Path
 from . import model, mutate
 from .schema import Claim, Context, Plan, Probe, Target, parse_plans
 
+# Bound response size when a single commit touches many definitions.
+_BATCH_SIZE = 8
+
 
 def _function(t: Target) -> dict:
     return {
@@ -60,21 +63,59 @@ def plan(
     *,
     provider: model.Provider | None = None,
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
+    issues: list[dict] | None = None,
 ) -> list[Plan]:
-    """Request data-only plans. Do not silently accept missing target or claim coverage."""
-    if not ctx.targets:
-        return []
+    """Require coverage for review. A diagnostic run may collect errors alongside valid plans."""
+    targets = {t.id for t in ctx.targets}
+    for claim in claims:
+        if claim.target not in targets:
+            raise ValueError(f"Unknown target: {claim.target}")
+    plans = []
+    for start in range(0, len(ctx.targets), _BATCH_SIZE):
+        batch = ctx.targets[start : start + _BATCH_SIZE]
+        ids = {t.id for t in batch}
+        linked = [c for c in claims if c.target in ids]
+        plans.extend(_batch(linked, batch, provider=provider, cache_dir=cache_dir, issues=issues))
+    return plans
+
+
+def _batch(
+    claims: list[Claim],
+    functions: tuple[Target, ...],
+    *,
+    provider: model.Provider | None,
+    cache_dir: Path,
+    issues: list[dict] | None = None,
+) -> list[Plan]:
     data = model.request_json(
         model.prompt("generate"),
         {
             "claims": [asdict(c) for c in claims],
-            "functions": [_function(t) for t in ctx.targets],
+            "functions": [_function(t) for t in functions],
             "adapters": ["direct", "mock", "sequence"],
         },
         provider=provider,
         cache_dir=cache_dir,
     )
-    targets = {t.id for t in ctx.targets}
-    plans = parse_plans(data, claims=claims, targets=targets)
-    _coverage(plans, claims, targets)
+    targets = {t.id for t in functions}
+    if issues is None:
+        plans = parse_plans(data, claims=claims, targets=targets)
+        _coverage(plans, claims, targets)
+        return plans
+
+    if set(data) != {"plans"} or not isinstance(data["plans"], list):
+        raise ValueError("Expected an object with a plans list")
+    plans = []
+    for raw in data["plans"]:
+        try:
+            (item,) = parse_plans({"plans": [raw]}, claims=claims, targets=targets)
+            mutate.expand(item)
+        except ValueError as exc:
+            issues.append({"stage": "plan", "error": str(exc), "plan": raw})
+        else:
+            plans.append(item)
+    try:
+        _coverage(plans, claims, targets)
+    except ValueError as exc:
+        issues.append({"stage": "coverage", "error": str(exc), "targets": sorted(targets)})
     return plans

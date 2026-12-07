@@ -10,6 +10,8 @@ import http.client
 import json
 import os
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.resources import files
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -17,6 +19,29 @@ from urllib.parse import urlsplit
 
 Provider = Callable[[str, str, dict], dict]
 DEFAULT_CACHE_DIR = Path(".local/model-cache")
+_NAMES = {"AFTERMESS_BASE_URL", "AFTERMESS_MODEL", "AFTERMESS_API_KEY"}
+_defaults: ContextVar[dict[str, str] | None] = ContextVar("defaults", default=None)
+
+
+@contextmanager
+def local_settings(path: Path):
+    """Use only the three CLI settings for this invocation, without exporting secrets."""
+    values = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            name, sep, value = line.strip().removeprefix("export ").partition("=")
+            name = name.strip()
+            if not sep or name not in _NAMES:
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] in ("'", '"') and value.endswith(value[0]):
+                value = value[1:-1]
+            values[name] = value
+    token = _defaults.set(values)
+    try:
+        yield
+    finally:
+        _defaults.reset(token)
 
 
 def prompt(name: str) -> str:
@@ -24,7 +49,8 @@ def prompt(name: str) -> str:
 
 
 def _setting(name: str) -> str:
-    value = os.environ.get(name, "").strip()
+    defaults = _defaults.get() or {}
+    value = os.environ.get(name, defaults.get(name, "")).strip()
     if not value:
         raise ValueError(f"Missing {name}")
     return value
@@ -59,6 +85,9 @@ def _post(endpoint: str, key: str, body: dict) -> dict:
             body=_encode(body).encode(),
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
+        # Non-streaming responses may take minutes to produce a full batch of inputs.
+        if connection.sock is not None:
+            connection.sock.settimeout(600)
         response = connection.getresponse()
         if not 200 <= response.status < 300:
             raise RuntimeError(f"Provider returned HTTP {response.status}")

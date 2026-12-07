@@ -14,8 +14,11 @@ class CaseResult:
     id: str
     cards: list[Card]
     score: Score | None = None
+    plan: pipeline.PlanReport | None = None
 
     def as_dict(self) -> dict:
+        if self.plan is not None:
+            return {"id": self.id, **self.plan.as_dict()}
         row = {"id": self.id, "cards": [cards.as_dict(c) for c in self.cards]}
         if self.score is not None:
             row["score"] = asdict(self.score)
@@ -52,6 +55,8 @@ def run_case(case: Path, **options) -> CaseResult:
         repo = case / repo
     text = (case / "explanation.md").read_bytes().decode("utf-8-sig")
     selected = pipeline.audit(repo, meta["parent"], meta["commit"], text, **options)
+    if isinstance(selected, pipeline.PlanReport):
+        return CaseResult(case.name, [], plan=selected)
     return CaseResult(case.name, selected, _score(case, selected))
 
 

@@ -1,8 +1,64 @@
 import json
+import os
 from unittest.mock import Mock
 
+import pytest
+
 from aftermess import __main__ as cli
-from aftermess import pipeline
+from aftermess import model, pipeline
+
+
+@pytest.fixture(autouse=True)
+def isolated_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+def test_local_settings_are_scoped_and_environment_takes_precedence(
+    tmp_path, monkeypatch, capsys, offline, review_context
+):
+    from aftermess.schema import Pair
+
+    monkeypatch.delenv("AFTERMESS_BASE_URL")
+    monkeypatch.delenv("AFTERMESS_API_KEY")
+    monkeypatch.setenv("AFTERMESS_MODEL", "override")
+    (tmp_path / ".env").write_text(
+        "# comment\n\nAFTERMESS_BASE_URL = 'https://local.invalid/v1'\n"
+        'AFTERMESS_MODEL="ignored"\nexport AFTERMESS_API_KEY="fake=credential#test"\n'
+        "UNRELATED_SETTING=ignored\n",
+        encoding="utf-8-sig",
+    )
+    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
+    monkeypatch.setattr(
+        pipeline.runner,
+        "run_pair",
+        lambda repo, old, new, paths, **kwargs: [
+            Pair(p.name, [], [], True, "unchanged", False, "", "") for p in paths
+        ],
+    )
+    opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in "ab"]})
+    assert cli.main(["audit", ".", "a", "b", "message", "--plan-only"], **opts) == 0
+    assert opts["provider"].call_count == 2
+    for call in opts["provider"].call_args_list:
+        url, key, body = call.args
+        assert url == "https://local.invalid/v1/chat/completions"
+        assert key == "fake=credential#test"
+        assert body["model"] == "override"
+    io = capsys.readouterr()
+    assert "fake=credential" not in io.out + io.err
+    assert len(json.loads(io.out)["plans"]) == 2
+    assert "UNRELATED_SETTING" not in os.environ and "AFTERMESS_API_KEY" not in os.environ
+    with pytest.raises(ValueError, match="AFTERMESS_API_KEY"):
+        model._setting("AFTERMESS_API_KEY")
+
+
+def test_environment_key_wins_even_when_empty(tmp_path, monkeypatch, offline):
+    path = tmp_path / ".env"
+    path.write_text("AFTERMESS_API_KEY=unused\n", encoding="utf-8")
+    with model.local_settings(path):
+        assert model._setting("AFTERMESS_API_KEY") == "placeholder"
+        monkeypatch.setenv("AFTERMESS_API_KEY", "")
+        with pytest.raises(ValueError, match="AFTERMESS_API_KEY"):
+            model._setting("AFTERMESS_API_KEY")
 
 
 def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp_path):
@@ -71,3 +127,36 @@ def test_missing_case_and_unfinished_review_report_failure(monkeypatch, capsys, 
     assert cli.main(["audit", ".", "a", "b", "message"]) == 1
     io = capsys.readouterr()
     assert "review pending" in io.err and not io.out
+
+
+def test_plan_only_case_and_regression_skip_labels_and_review(box, offline, monkeypatch, capsys):
+    before = box.commit("def clean(s): return s\n", "Before")
+    after = box.commit("def clean(s): return s.strip()\n", "After")
+    case = box.root / "validation" / "cases" / "c01_demo"
+    case.mkdir(parents=True)
+    (case / "meta.yaml").write_text(
+        f"repo: '{box.repo.as_posix()}'\nparent: {before}\ncommit: {after}\n", encoding="utf-8"
+    )
+    (case / "explanation.md").write_bytes(b"Description")
+    (case / "verdict.yaml").write_bytes(b"\xff")
+    monkeypatch.chdir(box.root)
+    opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [v]} for v in (" a ", 1)]})
+    fail = Mock(side_effect=AssertionError("review was called"))
+    opts.update(normalize=fail, compare=fail)
+    monkeypatch.setattr(pipeline.cards, "select", fail)
+    assert cli.main(["case", "c01", "--plan-only"], **opts) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert (report["id"], report["old"], report["new"]) == (case.name, before, after)
+    assert not {"score", "cards"} & report.keys()
+    first, second = report["plans"]
+    assert first["function"] == "clean"
+    (probe,) = first["probes"]
+    assert probe["args"] == [" a "]
+    assert [x["stdout"].strip() for x in probe["result"]["old"]] == ['" a "'] * 2
+    assert [x["stdout"].strip() for x in probe["result"]["new"]] == ['"a"'] * 2
+    assert second["probes"][0]["result"]["new"][0]["exception"] == "AttributeError"
+    assert box.worktrees().count(b"worktree ") == 1
+    assert cli.main(["regression", "--case", "c01", "--plan-only"], **opts) == 0
+    assert json.loads(capsys.readouterr().out) == {"cases": [report]}
+    assert opts["provider"].call_count == 2
+    fail.assert_not_called()
