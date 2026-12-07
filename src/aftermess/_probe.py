@@ -87,8 +87,9 @@ def main(data):
     with output, asyncio.Runner() as loop:
         target = _load(binding, receiver)
         for step in steps:
+            invoke = getattr(target.__self__, step["method"]) if "method" in step else target
             for _ in range(step.get("repeat", 1)):
-                result = target(*step.get("args", []), **step.get("kwargs", {}))
+                result = invoke(*step.get("args", []), **step.get("kwargs", {}))
                 if inspect.iscoroutine(result):
                     result = loop.run(result)
                 if isinstance(result, Iterator):

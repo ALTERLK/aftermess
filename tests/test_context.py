@@ -123,3 +123,45 @@ def test_changed_nested_functions_and_unchanged_definitions_shifted_by_an_edit(b
     assert [c.expression for c in ctx.targets[1].call_sites] == ["inner()"] * 2
     with pytest.raises(ValueError):
         collect(box.repo, first, "bad-ref")
+
+
+def test_visibility_change_and_extraction_call_the_correct_binding(box, offline):
+    from aftermess import adapters, generate, mutate, runner
+
+    old = box.commit(
+        "def _format(value: str): return value\ndef show(x): return _format(x)\n", "Old"
+    )
+    stage(box, "helpers.py", "def format(value: str): return value.upper()\n")
+    new = box.commit("from helpers import format\ndef show(x): return format(x)\n", "New")
+    ctx = collect(box.repo, old, new)
+    assert {t.function for t in ctx.targets} == {"show", "format"}
+    fmt = next(t for t in ctx.targets if t.function == "format")
+    assert fmt.old.file == "sample.py" and fmt.new.file == "helpers.py"
+    assert [s.expression for s in fmt.call_sites] == ["_format(x)", "format(x)"]
+    opts = offline(
+        {
+            "plans": [
+                {"target": t.id, "args": [word]}
+                for t in ctx.planning_targets
+                for word in ["x", "y"]
+            ]
+        }
+    )
+    plans = generate.plan([], ctx, **opts)
+    assert len(plans) == 4 and {p.target for p in plans} == {t.id for t in ctx.targets}
+    probe = mutate.expand(next(p for p in plans if p.target == fmt.id))[0]
+    script = box.root / "check.py"
+    script.write_text(adapters.render(probe, ctx), encoding="utf-8")
+    (result,) = runner.run_pair(box.repo, old, new, [script])
+    assert result.old[0]["stdout"].strip() == '"x"'
+    assert result.new[0]["stdout"].strip() == '"X"'
+
+
+def test_ambiguous_names_and_incompatible_signatures_are_not_paired(box):
+    stage(box, "second.py", "def _pick(x): return x\n")
+    a = box.commit("def _pick(x): return 1\ndef _read(s): return s\n", "Old")
+    stage(box, "second.py", None)
+    b = box.commit("def pick(x): return 2\ndef read(x,y): return y\n", "New")
+    ctx = collect(box.repo, a, b)
+    assert not ctx.aliases
+    assert len(ctx.targets) == 5 and all(t.old is None or t.new is None for t in ctx.targets)

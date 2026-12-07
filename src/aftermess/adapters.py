@@ -40,6 +40,13 @@ def _binding(target: Target, side: Definition | None) -> dict | None:
         return {"local": True}
     # A public alias can point at a differently named definition on the other side.
     source = ast.parse(textwrap.dedent(side.source)).body
+    if (
+        len(source) == 1
+        and isinstance(source[0], ast.ClassDef)
+        and names == [source[0].name]
+        and target.record
+    ):
+        return {"module": ".".join(parts), "file": side.file, "names": names}
     if len(source) != 1 or not isinstance(source[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
         raise ValueError("Expected a function definition")
     if names[-1] != source[0].name:
@@ -73,8 +80,12 @@ def _attrs(value) -> None:
         _data(item)
 
 
-def _call(value, *, step=False) -> int:
+def _call(value, *, step=False, replay=False) -> int:
     keys = {"args", "kwargs", "repeat"} if step else {"args", "kwargs"}
+    if replay:
+        keys.add("method")
+        if isinstance(value, dict) and "method" in value:
+            _name(value["method"])
     if not isinstance(value, dict) or value.keys() - keys:
         raise ValueError("Invalid call specification")
     if not isinstance(value.get("args", []), list) or not isinstance(value.get("kwargs", {}), dict):
@@ -100,7 +111,21 @@ def render(probe: Probe, ctx: Context) -> str:
     _call(values)
     if plan.adapter == "sequence":
         calls = probe.args
-        if probe.kwargs or not calls or sum(_call(c, step=True) for c in calls) > 32:
+        # Only a statically recorded receiver history can select another method.
+        replay = any(
+            original.origin == plan.origin
+            and original.target == plan.target
+            and original.args == plan.args
+            and original.receiver == plan.receiver
+            and len(calls) == len(original.args)
+            and all(
+                isinstance(call, dict) and call.get("method") == step.get("method")
+                for call, step in zip(calls, original.args, strict=True)
+            )
+            for original in ctx.replays
+            if original.adapter == "sequence"
+        )
+        if probe.kwargs or not calls or sum(_call(c, step=True, replay=replay) for c in calls) > 32:
             raise ValueError("A sequence requires 1–32 calls with no outer kwargs")
     else:
         calls = [values]

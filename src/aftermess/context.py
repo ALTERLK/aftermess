@@ -3,9 +3,11 @@
 import ast
 import tokenize
 from collections import defaultdict
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
+from . import boundaries, replay
 from ._git import git, repository, resolve_commit
 from .schema import CallSite, Context, Definition, Target
 
@@ -79,7 +81,8 @@ class _Index(ast.NodeVisitor):
         self.imports: dict[str, str] = {}
         self.definitions: dict[str, Definition] = {}
         self.calls: list[tuple[str, int, str]] = []
-        self.visit(ast.parse(source, filename=file))
+        self.tree = ast.parse(source, filename=file)
+        self.visit(self.tree)
 
     def _resolve(self, node: ast.expr) -> str:
         if isinstance(node, ast.Name):
@@ -206,6 +209,61 @@ def _match(left: _Revision, right: _Revision, deleted: set[str], added: set[str]
         yield left.resolve(key), right.resolve(moves.get(key, key))
 
 
+def _pair(changes: tuple[Target, ...]) -> tuple[list[Target], dict[str, str]]:
+    """Merge unambiguous visibility changes, including extractions into new modules."""
+    removed = defaultdict(list)
+    added = defaultdict(list)
+    for target in changes:
+        if target.old and target.new:
+            continue
+        owner, _, leaf = target.function.rpartition(".")
+        if leaf.startswith("__"):
+            continue
+        definition = target.old or target.new
+        signature = definition.signature
+        key = (owner, leaf.lstrip("_"), signature.startswith("async "), signature.partition("(")[2])
+        (removed if target.old else added)[key].append(target)
+    aliases = {}
+    pairs = {}
+    for key, left in removed.items():
+        right = added[key]
+        if len(left) != 1 or len(right) != 1:
+            continue
+        a, b = left[0], right[0]
+        # A shared caller is particularly useful for a cross-package move.
+        old_files = {c.file for c in a.call_sites + a.tests} | {a.old.file}
+        new_files = {c.file for c in b.call_sites + b.tests} | {b.new.file}
+        if not old_files & new_files and a.function == b.function:
+            continue
+        aliases[a.id] = b.id
+        pairs[b.id] = replace(
+            b, old=a.old, call_sites=a.call_sites + b.call_sites, tests=a.tests + b.tests
+        )
+    return [pairs.get(t.id, t) for t in changes if t.id not in aliases], aliases
+
+
+def _constants(tree: ast.Module, definition: Definition) -> tuple[str, ...]:
+    """Include referenced numeric thresholds and pattern definitions, not module contents."""
+    values = []
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            name, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            name, value = stmt.target, stmt.value
+        else:
+            continue
+        if not isinstance(name, ast.Name) or name.id not in definition.source:
+            continue
+        if (
+            isinstance(value, ast.Constant)
+            and type(value.value) in (int, float)
+            or isinstance(value, ast.Call)
+            and ast.unparse(value.func) == "re.compile"
+        ):
+            values.append(ast.unparse(stmt))
+    return tuple(values)
+
+
 def collect(repo: Path, old: str, new: str) -> Context:
     """Read two arbitrary commits, including usage in unchanged Python files.
 
@@ -253,6 +311,28 @@ def collect(repo: Path, old: str, new: str) -> Context:
                 tests=tuple(site for site in sites if _is_test(site.file)),
             )
         )
+    changes = tuple(targets)
+    targets, aliases = _pair(changes)
+    previous = {f: indexes[f, sha].tree for f, sha in before.items() if f not in skipped}
+    current = {f: indexes[f, sha].tree for f, sha in after.items() if f not in skipped}
+    targets = [
+        replace(t, constants=_constants(current[t.new.file], t.new)) if t.new else t
+        for t in targets
+    ]
+    patch = diff.decode("utf-8", "replace")
+    records, bounds = boundaries.scan(
+        patch, targets, previous, {f: tree for f, tree in current.items() if not _is_test(f)}
+    )
+    unchanged = {f for f in previous.keys() & current.keys() if before[f] == after[f]}
+    replays = replay.collect(targets, old, previous, current, unchanged)
     return Context(
-        old, new, diff.decode("utf-8", "replace"), tuple(targets), tuple(sorted(skipped))
+        old,
+        new,
+        patch,
+        tuple(targets + records),
+        tuple(sorted(skipped)),
+        changes,
+        aliases,
+        tuple(bounds),
+        tuple(replays),
     )
