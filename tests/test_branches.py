@@ -142,3 +142,15 @@ def read(row):
     assert ctx.replays[0].args[0]["body"] == "start a\nstop b"
     variants = mutate.expand(mutate.scenario(lifted))
     assert any(p.args[0]["body"] == "stop arg\nsignal b" for p in variants)
+
+
+def test_branch_response_metadata_never_supplies_a_missing_decision(offline):
+    proposal = {k: v for k, v in ROW.items() if k != "decision"}
+    data = {"plans": [ROW, proposal], "decision": ROW["decision"]}
+    opts = offline(data)
+    issues = []
+    items = list(branches.plan(CTX, [PROMISE], issues=issues, **opts))
+    assert len(items) == 1
+    assert [e["stage"] for e in issues] == ["envelope", "branch"]
+    with pytest.raises(ValueError, match="plans list"):
+        list(branches.plan(CTX, [PROMISE], issues=None, **opts))

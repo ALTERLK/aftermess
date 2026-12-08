@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 
 from . import entrypoints, model, mutate, resources
-from .schema import Mutation, parse_plans
+from .schema import Mutation, parse_plans, plan_rows
 
 
 def _decides(target):
@@ -267,11 +267,9 @@ def plan(ctx, claims, *, provider, cache_dir, issues):
         data = model.request_json(
             model.prompt("generate_branches"), payload, provider=provider, cache_dir=cache_dir
         )
-        if set(data) != {"plans"} or not isinstance(data["plans"], list):
-            raise ValueError("Expected an object with a plans list")
         allowed = {c["id"]: c["entries"] for c in payload["claims"]}
         functions = {f["id"]: f for f in payload["functions"]}
-        for raw in data["plans"]:
+        for raw in plan_rows(data, issues):
             try:
                 item = _parse(raw, allowed, functions, by_id)
                 yield item

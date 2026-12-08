@@ -324,6 +324,24 @@ def _validate_json(value: object) -> None:
         raise ValueError("Expected a JSON value")
 
 
+def plan_rows(data: dict, issues: list[dict] | None) -> list:
+    """Read proposals without applying any sibling fields as defaults or instructions."""
+    if not isinstance(data, dict) or not isinstance(data.get("plans"), list):
+        raise ValueError("Expected an object with a plans list")
+    extra = data.keys() - {"plans"}
+    if extra:
+        if issues is None:
+            raise ValueError("Expected an object with a plans list only")
+        issues.append(
+            {
+                "stage": "envelope",
+                "error": "Ignored fields outside the plans list",
+                "fields": sorted(extra),
+            }
+        )
+    return data["plans"]
+
+
 def parse_plans(
     data: dict, *, claims: Sequence[Claim] | None = None, targets: Collection[str] | None = None
 ) -> list[Plan]:

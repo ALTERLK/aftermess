@@ -6,10 +6,11 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import boundaries, branches, entrypoints, model, mutate, replay, resources
-from .schema import Claim, Context, Plan, Probe, Target, parse_plans
+from .schema import Claim, Context, Plan, Probe, Target, parse_plans, plan_rows
 
 # Bound response size when a single commit touches many definitions.
 _BATCH_SIZE = 8
+_CLAIMS_PER_BATCH = 4
 
 
 def _function(t: Target) -> dict:
@@ -70,6 +71,27 @@ def _coverage(plans: list[Plan], claims: list[Claim], targets: set[str]) -> None
             raise ValueError(f"Expected a seed, variants and distinct counterexamples for {c.id}")
 
 
+def _batches(functions, claims):
+    """Bound the response when many atomic commitments point at the same API."""
+    by_target = defaultdict(list)
+    for claim in claims:
+        by_target[claim.target].append(claim)
+    batch = []
+    linked = []
+    for t in functions:
+        refs = by_target[t.id]
+        if batch and (len(batch) >= _BATCH_SIZE or len(linked) + len(refs) > _CLAIMS_PER_BATCH):
+            yield tuple(batch), linked
+            batch, linked = [], []
+        while len(refs) > _CLAIMS_PER_BATCH:
+            yield (t,), refs[:_CLAIMS_PER_BATCH]
+            refs = refs[_CLAIMS_PER_BATCH:]
+        batch.append(t)
+        linked.extend(refs)
+    if batch:
+        yield tuple(batch), linked
+
+
 def plan(
     claims: list[Claim],
     ctx: Context,
@@ -84,10 +106,8 @@ def plan(
         if claim.target not in targets:
             raise ValueError(f"Unknown target: {claim.target}")
     plans = []
-    for start in range(0, len(ctx.planning_targets), _BATCH_SIZE):
-        batch = ctx.planning_targets[start : start + _BATCH_SIZE]
+    for batch, linked in _batches(ctx.planning_targets, claims):
         ids = {t.id for t in batch}
-        linked = [c for c in claims if c.target in ids]
         plans.extend(
             _batch(
                 linked,
@@ -160,10 +180,8 @@ def _batch(
         _coverage(plans, claims, targets)
         return plans
 
-    if set(data) != {"plans"} or not isinstance(data["plans"], list):
-        raise ValueError("Expected an object with a plans list")
     plans = []
-    for raw in data["plans"]:
+    for raw in plan_rows(data, issues):
         try:
             (item,) = parse_plans({"plans": [raw]}, claims=claims, targets=targets)
             mutate.expand(item)

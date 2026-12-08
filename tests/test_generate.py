@@ -107,3 +107,33 @@ def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelope
 def test_invalid_or_incomplete_plans_fail_before_execution(rows, offline, review_context):
     with pytest.raises(ValueError):
         generate.plan([FIX], review_context, **offline({"plans": rows}))
+
+
+def test_atomic_claims_split_dense_batches_without_losing_a_target(review_context, monkeypatch):
+    monkeypatch.setattr(generate, "_CLAIMS_PER_BATCH", 2)
+    (target,) = review_context.targets
+    functions = (target, replace(target, id="t2"), replace(target, id="t3"))
+    claims = [replace(FIX, id=f"k{n}") for n in range(5)]
+    claims.append(replace(FIX, id="other", target="t2"))
+    batches = list(generate._batches(functions, claims))
+    assert all(len(items) <= 2 for _, items in batches)
+    assert [c for _, items in batches for c in items] == claims
+    assert {t.id for batch, _ in batches for t in batch} == {"t1", "t2", "t3"}
+    assert all({c.target for c in items} <= {t.id for t in batch} for batch, items in batches)
+
+
+def test_diagnostics_ignore_response_metadata_but_still_validate_each_plan(offline, review_context):
+    payload = {
+        "plans": [*DAILY, {"target": "missing", "args": []}],
+        "kwargs": {"unexpected": "value"},
+        "observe": "stdout",
+        "comment": "text",
+    }
+    issues = []
+    plans = generate.plan([], review_context, issues=issues, **offline(payload))
+    assert len(plans) == len(DAILY)
+    assert all(not p.kwargs and p.observe == "return" for p in plans)
+    assert [i["stage"] for i in issues] == ["envelope", "plan"]
+    assert issues[0]["fields"] == ["comment", "kwargs", "observe"]
+    with pytest.raises(ValueError):
+        generate.plan([], review_context, **offline(payload))
