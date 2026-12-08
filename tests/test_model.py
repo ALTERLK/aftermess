@@ -120,3 +120,37 @@ def test_request_shape_and_http_error_redaction(tmp_path, monkeypatch):
     conn.sock.settimeout.assert_called_with(600)
     assert conn.request.call_args.kwargs["headers"]["Authorization"] == "Bearer sample-credential"
     assert json.loads(conn.request.call_args.kwargs["body"])["model"] == "test-v1"
+
+
+def test_disconnection_retries_use_bounded_backoff_and_cache_only_success(tmp_path, monkeypatch):
+    send = Mock(
+        side_effect=[
+            model.http.client.RemoteDisconnected(),
+            model.http.client.IncompleteRead(b"{}"),
+            TimeoutError(),
+            response('{"items":[]}'),
+        ]
+    )
+    pauses = []
+    monkeypatch.setattr(model, "_post", send)
+    monkeypatch.setattr(model.time, "sleep", pauses.append)
+    for _ in range(2):
+        assert model.request_json("task", {}, cache_dir=tmp_path) == {"items": []}
+    assert pauses == [4, 8, 16]
+    assert send.call_count == 4
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_disconnection_exhaustion_never_retries_a_custom_sender(tmp_path, monkeypatch):
+    send = Mock(side_effect=ConnectionResetError())
+    pauses = []
+    monkeypatch.setattr(model, "_post", send)
+    monkeypatch.setattr(model.time, "sleep", pauses.append)
+    with pytest.raises(ConnectionResetError):
+        model.request_json("task", {}, cache_dir=tmp_path)
+    assert send.call_count == 4 and pauses == [4, 8, 16]
+    send.reset_mock()
+    with pytest.raises(ConnectionResetError):
+        model.request_json("task", {}, provider=send, cache_dir=tmp_path)
+    assert send.call_count == 1 and pauses == [4, 8, 16]
+    assert not list(tmp_path.iterdir())

@@ -137,3 +137,44 @@ def test_diagnostics_ignore_response_metadata_but_still_validate_each_plan(offli
     assert issues[0]["fields"] == ["comment", "kwargs", "observe"]
     with pytest.raises(ValueError):
         generate.plan([], review_context, **offline(payload))
+
+
+def test_forwarding_uses_arbitrary_quoted_fields_and_real_neighboring_requests():
+    from aftermess.schema import Context, Definition, Plan, Resource, Service, Target
+
+    public = Definition("api.py", 1, "", "def submit(body): return obj.process(width=body.width)")
+    inner = Definition(
+        "render.py", 1, "", "def process(self,width): return self.grid.resize(width=width or 9)"
+    )
+    methods = (
+        Resource("Image", "render.py", "Image", "", {"process": "self, width: int"}),
+        Resource("Grid", "grid.py", "Grid", "", {"resize": "self, width: int=9"}),
+    )
+    ctx = Context(
+        "old",
+        "new",
+        "",
+        (Target("a", "submit", public, public), Target("b", "Image.process", inner, inner)),
+        resources=methods,
+        services=(Service("api.Client", "chat"),),
+        actions={"load": ("item",)},
+    )
+    fix = Claim("q", "Pass width through.", "fix", "a", "size", "forward")
+    one = {"method": "POST", "path": "/submit", "json": {"width": 8, "renderer": "compact"}}
+    two = {**one, "json": {**one["json"], "renderer": "full"}}
+    seed = Plan("a", adapter="http", entry="http:api.py:app", args=[one, two])
+    plans = list(generate.forwarding_variants(ctx, [fix], [seed]))
+    assert [p.args for p in plans] == [[one], [two], [one], [two]]
+    assert all(
+        p.watch == {"class": "Grid", "method": "resize", "parameters": ["width"]}
+        and p.check.value == {"width": 8}
+        and p.claim_id == "q"
+        for p in plans
+    )
+    assert not plans[0].stubs and len(plans[2].stubs["api.Client"]) == 2
+    assert not list(generate.forwarding_variants(ctx, [replace(fix, quote="Pass height.")], [seed]))
+    assert not list(generate.forwarding_variants(ctx, [fix], [replace(seed, args=[one, one])]))
+    other = replace(methods[0], id="Other")
+    assert not list(
+        generate.forwarding_variants(replace(ctx, resources=(*methods, other)), [fix], [seed])
+    )

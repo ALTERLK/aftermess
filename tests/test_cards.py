@@ -56,3 +56,16 @@ def test_explicit_shared_cause_can_span_multiple_targets():
     ]
     selected = cards.select(rows)
     assert len(selected) == 1 and selected[0].finding == rows[1]
+
+
+def test_duplicate_aliases_are_grouped_by_resolved_function_and_effect():
+    from dataclasses import replace
+
+    one = replace(finding("sample", target="a"), group=("str to str",))
+    alias = replace(finding("sample", target="b"), group=("str to str",))
+    other = replace(finding("other", target="b"), group=("str to list",))
+    names = {"a": "file.py:decode", "b": "file.py:decode"}
+    assert len(cards.select([one, alias, other], functions=names)) == 2
+    assert (
+        len(cards.select([one, alias, other], functions={**names, "b": "different.py:decode"})) == 3
+    )

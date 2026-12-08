@@ -1,12 +1,15 @@
 """Plan claim-driven examples and ordinary uses of every changed target."""
 
+import ast
 import json
+import re
+import textwrap
 from collections import defaultdict
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import boundaries, branches, entrypoints, model, mutate, replay, resources
-from .schema import Claim, Context, Plan, Probe, Target, parse_plans, plan_rows
+from . import boundaries, branches, entrypoints, model, mutate, replay, resources, scenarios
+from .schema import Check, Claim, Context, Plan, Probe, Target, parse_plans, plan_rows
 
 # Bound response size when a single commit touches many definitions.
 _BATCH_SIZE = 8
@@ -127,8 +130,17 @@ def plan(
     projected = replay.legacy(ctx, [*plans, *extra])
     unique = {}
     containers = [m for p in ctx.replays for m in mutate.containers(p)]
-    for p in (*local, *bounds, *containers, *plans, *extra, *projected):
-        p = entrypoints.route(ctx, p, issues)
+    routed = [
+        scenarios.shared_argument(ctx, entrypoints.route(ctx, p, issues))
+        for p in (*local, *bounds, *containers, *plans, *extra, *projected)
+    ]
+    for p in (
+        *routed,
+        *mutate.header_variants(routed),
+        *mutate.multiline_variants(routed),
+        *scenarios.file_variants(ctx, routed),
+        *forwarding_variants(ctx, claims, routed),
+    ):
         key = json.dumps(
             [
                 p.target,
@@ -150,6 +162,130 @@ def plan(
         )
         unique.setdefault(key, mutate.scenario(p))
     return list(unique.values())
+
+
+def _forwarded_to(ctx, source, field):
+    """Follow unambiguous named arguments to a shared method, up to two calls."""
+    seen = set()
+    watch = None
+    for _ in range(2):
+        try:
+            tree = ast.parse(textwrap.dedent(source))
+        except SyntaxError:
+            break
+        names = set()
+        for call in ast.walk(tree):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                continue
+            for kw in call.keywords:
+                if kw.arg != field:
+                    continue
+                terms = kw.value.values if isinstance(kw.value, ast.BoolOp) else [kw.value]
+                if any(
+                    (isinstance(v, ast.Attribute) and v.attr == field)
+                    or (isinstance(v, ast.Name) and v.id == field)
+                    for v in terms
+                ):
+                    names.add(call.func.attr)
+        matches = [
+            (r, m)
+            for r in ctx.resources
+            for m in names
+            if m in r.methods
+            and re.search(r"(?:^|,)\s*" + re.escape(field) + r"\s*(?=[:=,]|$)", r.methods[m])
+        ]
+        if len(matches) != 1:
+            break
+        owner, method = matches[0]
+        if (owner.id, method) in seen:
+            break
+        seen.add((owner.id, method))
+        watch = {"class": owner.id, "method": method, "parameters": [field]}
+        nested = next(
+            (
+                t.new
+                for t in ctx.targets
+                if t.new and t.new.file == owner.file and t.function == owner.name + "." + method
+            ),
+            None,
+        )
+        if not nested:
+            break
+        source = nested.source
+    return watch
+
+
+def _action_queues(ctx):
+    """Try one ordinary reply and a short exchange for unary actions in the public schema."""
+    yield {}
+    clients = [s.id for s in ctx.services if s.kind == "chat"]
+    if len(clients) != 1:
+        return
+    unary = [(name, keys[0]) for name, keys in ctx.actions.items() if len(keys) == 1]
+    for name, key in unary[:2]:
+        turn = {"content": "offline", "tools": [{"name": name, "arguments": {key: "sample"}}]}
+        yield {clients[0]: [{"return": turn}, {"return": "offline"}]}
+
+
+def forwarding_variants(ctx, claims, plans):
+    """Hold a quoted input fixed across two real requests differing in one other field."""
+    samples = defaultdict(list)
+    for p in plans:
+        if p.adapter != "http" or p.stubs or p.watch or p.receiver or p.kwargs:
+            continue
+        for req in p.args:
+            if isinstance(req, dict) and isinstance(req.get("json"), dict):
+                samples[p.target].append((p, req))
+    tested = set()
+    for c in claims:
+        if c.kind != "fix" or c.target not in samples:
+            continue
+        definition = next((t.new for t in ctx.targets if t.id == c.target), None)
+        if not definition:
+            continue
+        for p, req in samples[c.target]:
+            data = req["json"]
+            for field, val in data.items():
+                if (
+                    not field.isidentifier()
+                    or field.startswith("_")
+                    or not re.search(r"(?<!\w)" + re.escape(field) + r"(?!\w)", c.quote)
+                    or type(val) not in (int, str, bool, float)
+                    or (p.target, field) in tested
+                ):
+                    continue
+                watch = _forwarded_to(ctx, definition.source, field)
+                if not watch:
+                    continue
+                for other, alt in samples[c.target]:
+                    right = alt["json"]
+                    if (
+                        other.entry != p.entry
+                        or other.env != p.env
+                        or {k: v for k, v in req.items() if k not in ("select", "json")}
+                        != {k: v for k, v in alt.items() if k not in ("select", "json")}
+                        or right.keys() != data.keys()
+                        or right[field] != val
+                        or type(right[field]) is not type(val)
+                        or sum(data[k] != right[k] for k in data) != 1
+                    ):
+                        continue
+                    tested.add((p.target, field))
+                    for queue in _action_queues(ctx):
+                        for request in (req, alt):
+                            yield replace(
+                                p,
+                                claim_id=c.id,
+                                check=Check("contains", {field: val}),
+                                watch=watch,
+                                args=[request],
+                                stubs=queue,
+                                observe="return",
+                                mutations=(),
+                                decision="",
+                                origin="forward:" + field,
+                            )
+                    break
 
 
 def _batch(

@@ -146,6 +146,23 @@ def test_business_failures_survive(kind, message):
     assert normalize(pair, None)
 
 
+def test_command_parser_usage_is_not_a_failed_fix():
+    from aftermess.normalize import environment_error
+
+    def failure(code, stderr):
+        payload = {"stdout": "", "stderr": stderr, "exit_code": code}
+        return environment_error({**result(None, None), "stdout": json.dumps([payload])})
+
+    bad = "usage: example [-h] item\nexample: error: argument item: invalid choice: ''"
+    assert failure(2, bad) == "调用签名不匹配"
+    assert (
+        failure(2, "usage: writer file\nwriter: error: the following arguments are required: file")
+        == "调用签名不匹配"
+    )
+    assert failure(2, "usage: writer file\nwriter: error: file not valid") == ""
+    assert failure(0, bad) == ""
+
+
 def test_standalone_initializers_do_not_override_reads_in_other_programs(box):
     helper = """\
 import os

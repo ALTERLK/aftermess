@@ -1,10 +1,11 @@
 """Validate stateful input data against a catalog built from both revisions."""
 
 import re
+from dataclasses import replace
 from pathlib import PureWindowsPath
 
 from . import environment
-from .schema import _validate_json
+from .schema import Probe, _validate_json
 
 _TYPES = {"call", "method", "new", "read", "mkdir", "write", "delete", "http", "cli", "upgrade"}
 _COMMON = {"op", "save", "record", "repeat"}
@@ -278,3 +279,143 @@ def prepare(ctx, target, probe, request, binding):
     if count > 96 or budget > 1048576 or not active:
         raise ValueError("Invalid scenario size or no target operation")
     return {"classes": classes, "entries": entries, "split": split}
+
+
+def shared_argument(ctx, plan):
+    """A free function can receive a saved object as an argument, never as self."""
+    if plan.adapter != "scenario" or plan.entry:
+        return plan
+    target = next((t for t in ctx.targets if t.id == plan.target), None)
+    if not target or "." in target.function or not target.old or not target.new:
+        return plan
+    steps = list(plan.args)
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict) or step.get("op") != "call" or "on" not in step:
+            continue
+        args = step.get("args", [])
+        kwargs = step.get("kwargs", {})
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
+            continue
+        # A redundant qualifier is unambiguous only when the exact same reference
+        # is forwarded explicitly. prepare() still validates its lifetime and type.
+        if {"$ref": step["on"]} in (*args, *kwargs.values()):
+            steps[i] = {k: v for k, v in step.items() if k != "on"}
+    return replace(plan, args=steps)
+
+
+def _folder_example(plan):
+    """Find one complete setup and call that uses a file below a scratch directory."""
+    if (
+        plan.adapter != "scenario"
+        or plan.entry
+        or plan.stubs
+        or plan.watch
+        or plan.receiver is not None
+        or plan.kwargs
+        or plan.observe != "return"
+        or not all(isinstance(s, dict) for s in plan.args)
+    ):
+        return
+    steps = plan.args
+    i = next((i for i, s in enumerate(steps) if s.get("op") == "call"), None)
+    if not i or any(s.get("op") not in ("new", "method", "mkdir", "write") for s in steps[:i]):
+        return
+    setup, call = steps[:i], steps[i]
+    if call.get("repeat", 1) != 1 or not call.get("record", True):
+        return
+    files = [s for s in setup if s["op"] == "write"]
+    if len(files) != 1 or not files[0].get("text"):
+        return
+    file = PureWindowsPath(files[0]["path"])
+    args = [*call.get("args", []), *call.get("kwargs", {}).values()]
+    if not any(
+        isinstance(v, dict)
+        and len(v) == 1
+        and ("$path" in v or "$strpath" in v)
+        and PureWindowsPath(next(iter(v.values()))) in file.parents
+        for v in args
+    ):
+        return
+    # Only reopen stores whose data path was explicitly supplied, never a default location.
+    stores = {
+        s["save"]
+        for s in setup
+        if s["op"] == "new"
+        and any(
+            isinstance(v, dict) and ("$path" in v or "$strpath" in v)
+            for v in (*s.get("args", []), *s.get("kwargs", {}).values())
+        )
+    }
+    if not stores or not any({"$ref": name} in args or call.get("on") == name for name in stores):
+        return
+    observe = []
+    for s in steps[i + 1 :]:
+        if (
+            s.get("op") != "method"
+            or s.get("on") not in stores
+            or s.get("args")
+            or s.get("kwargs")
+            or s.get("repeat", 1) != 1
+            or "save" in s
+        ):
+            break
+        # A companion probe records the result of the existing follow-up operation.
+        observe.append({**s, "record": True})
+    return setup, call, files[0], observe
+
+
+def file_variants(ctx, plans):
+    """Reuse real file setups and observed options for repeat, edit, removal and reopen checks."""
+    choices = {}
+    targets = {t.id: t for t in ctx.targets if t.old and t.new}
+    for p in plans:
+        if p.adapter != "scenario" or p.entry or p.target not in targets:
+            continue
+        try:
+            if any(
+                not isinstance(s, dict) or s.get("op") in ("cli", "http", "upgrade") for s in p.args
+            ):
+                continue
+            prepare(ctx, targets[p.target], Probe(p, p.args, p.kwargs), None, None)
+        except ValueError:
+            continue
+        if data := _folder_example(p):
+            choices.setdefault(p.target, []).append((p, *data))
+    for examples in choices.values():
+        # Prefer an explicit observation of persistent state and a simple initial call.
+        p, setup, call, file, observe = min(
+            examples, key=lambda e: (not e[4], len(e[2].get("kwargs", {})))
+        )
+        base = replace(p, claim_id=None, mutations=(), check=None, decision="")
+        read = [call, *observe]
+        start = [*setup, *read]
+        yield replace(base, args=[*start, *read], origin="state:repeat")
+        for other, _, step, _, _ in examples:
+            kw = step.get("kwargs", {})
+            if (
+                other.env == p.env
+                and kw != call.get("kwargs", {})
+                and len(step.get("args", [])) == len(call.get("args", []))
+                and all(type(v) in (bool, int, float, str) for v in kw.values())
+            ):
+                yield replace(
+                    base, args=[*start, {**call, "kwargs": kw}, *observe], origin="state:options"
+                )
+                break
+        path = PureWindowsPath(file["path"])
+        sibling = path.with_name("second-" + path.name).as_posix()
+        yield replace(
+            base,
+            args=[
+                *setup,
+                {**file, "path": sibling},
+                *read,
+                {"op": "delete", "path": sibling},
+                *read,
+            ],
+            origin="state:delete",
+        )
+        reopen = [s for s in setup if s["op"] in ("new", "method")]
+        yield replace(
+            base, args=[*start, {"op": "upgrade"}, *reopen, *read], origin="state:upgrade"
+        )

@@ -22,7 +22,12 @@ class Review:
 
 def _key(item):
     plan = item.probe.plan
-    return plan.target, plan.claim_id, plan.observe, repr(plan.check)
+    channel = (
+        json.dumps([plan.entry, plan.env, plan.watch, plan.stubs], sort_keys=True)
+        if plan.watch
+        else None
+    )
+    return plan.target, plan.claim_id, plan.observe, repr(plan.check), channel
 
 
 def _control(item):
@@ -82,6 +87,11 @@ def _fix(item, examples):
         return 0, "变体改写了多行内容，原检查未必适用"
     if q.mutation and not any(other.probe.mutation for other in examples):
         return 0, "同一检查没有通过的相邻变体"
+    if q.plan.origin.startswith("forward:"):
+        if not examples or old["exception"] or new["exception"]:
+            return 0, "转发检查缺少同一入口和外部回复下的成功对照"
+        if not value(new["stdout"]) or not value(old["stdout"]):
+            return 0, "未在两个版本中都观察到下游方法调用"
     if examples and not old["exception"] and not new["exception"]:
         return 5, "同一承诺和检查在另一输入上已修复 · " + examples[0].pair.name
     if q.plan.watch and not value(new["stdout"]) and not value(old["stdout"]):
@@ -116,6 +126,10 @@ def _fix(item, examples):
     if q.plan.observe == "return" and outcome(old) == outcome(new) and not q.mutation:
         if adapter in {"scenario", "sequence"}:
             return 0, "缺少验证多步预期的对照"
+        if q.plan.origin.startswith("public:"):
+            return 0, "内部函数的返回值检查未在公共入口得到验证"
+        if check and check.op in {"contains", "not_contains", "equals"} and not _grounded(item):
+            return 0, "两版返回相同，缺少说明原文或相邻输入支持这项检查"
         return 2, "直接调用的返回值未变化且不符合检查"
     return 0, "未证实检查与说明中的行为对应"
 
@@ -164,17 +178,73 @@ def _scope(item):
         yield (*target, "edit", edits)
 
 
-def _side(item, examined, losses):
+def _accepted(item):
+    """Group newly accepted input by the actual entry point and the kind of error resolved."""
+    plan = item.probe.plan
+    old, new = item.pair.old[0], item.pair.new[0]
+    if not old["exception"] or outcome(new)[0] != "stdout" or plan.observe != "return":
+        return None
+    if plan.adapter not in {"direct", "public"} or plan.watch:
+        return None
+    entry = (
+        (plan.entry or "").removeprefix("public:")
+        or getattr(item.pair, "function", "")
+        or plan.target
+    )
+    # Do not equate one service, mode or state setup with another.
+    setup = json.dumps([plan.env, plan.stubs, plan.receiver], sort_keys=True)
+    return entry, setup, old["exception"], new["stdout"]
+
+
+def _state_difference(q, before, after):
+    """Separate different follow-up state from a change in the return value alone."""
+    if not isinstance(before, list) or not isinstance(after, list):
+        return
+    actions = []
+    for s in q.args:
+        if s["op"] == "upgrade":
+            actions.clear()
+        elif s["op"] in ("call", "method") and s.get("record", True):
+            actions.extend([s["op"]] * s.get("repeat", 1))
+    if len(actions) != len(before) or len(before) != len(after) or "call" not in actions:
+        return
+    final = actions.index("call")
+    changed = {
+        i
+        for i, (a, b) in enumerate(zip(before, after, strict=True))
+        if type(a) is not type(b) or a != b
+    }
+    if any(i > final and actions[i] == "method" for i in changed):
+        return 4, "相同操作后，后续方法读到的状态不同", q.plan.origin
+    if changed and all(actions[i] == "call" for i in changed):
+        return 3, "同一操作序列中的返回值变化", "state:response"
+
+
+def _side(item, examined, losses, accepted):
     q, pair = item.probe, item.pair
     plan = q.plan
     old, new = pair.old[0], pair.new[0]
     source = plan.origin.split(":")[0]
     if item.claim and item.claim.kind == "unchanged":
+        if plan.check and not lost_text(q, pair) and passes(plan.check, new, old, plan.adapter):
+            return 0, "输出有变化，但承诺要求保持的属性仍满足检查", ""
         return 5, "违反明确的不变承诺", "unchanged"
     if loss := lost_text(q, pair):
         if len(losses.get(_selector(q), ())) > 1:
             return 6, "同一调用方式在多种输入下丢失了原先可见的内容", loss
         return 5, "原输出包含输入文本，新输出丢失内容", loss
+    if (
+        not item.claim
+        and not plan.origin
+        and plan.check
+        and (
+            not passes(plan.check, old, old, plan.adapter)
+            and passes(plan.check, new, old, plan.adapter)
+        )
+    ):
+        return 0, "题目自带检查且新版通过，缺少独立的日常用法证据", ""
+    if not item.claim and not plan.origin.startswith("replay:") and _accepted(item) in accepted:
+        return 0, "同一入口已证实修复同类异常且返回完全相同的内容", ""
     if new["exception"] or old["exception"] or new["exit_code"] or old["exit_code"]:
         if source == "boundary" and not old["exception"]:
             # Prefer the smallest nonempty counterexample to a degenerate empty input.
@@ -196,6 +266,9 @@ def _side(item, examined, losses):
     if plan.adapter == "mock":
         return 0, "只有模拟对象的输出变化，缺少实际调用的佐证", ""
     before, after = (value(r["stdout"]) for r in (old, new))
+    if source == "state" and plan.adapter == "scenario":
+        if effect := _state_difference(q, before, after):
+            return effect
     if _failed_entry(after, plan.adapter) and not _failed_entry(before, plan.adapter):
         return 5, "公共入口在相同输入下返回新的失败状态", "entry failure"
     shape = f"{type(before).__name__} → {type(after).__name__}"
@@ -214,12 +287,15 @@ def assess(reviews: list[Review]):
     """Return every candidate with its evidence or a reason to retain it only in the report."""
     controls = defaultdict(list)
     examined = set()
+    accepted = set()
     losses = defaultdict(set)
     for item in reviews:
         if item.claim:
             examined.update(_scope(item))
         if _control(item):
             controls[_key(item)].append(item)
+            if (key := _accepted(item)) is not None and item.finding is None:
+                accepted.add(key)
         if item.finding and item.finding.kind == "side_effect":
             if (key := _selector(item.probe)) and (loss := lost_text(item.probe, item.pair)):
                 losses[key].add(loss)
@@ -231,6 +307,6 @@ def assess(reviews: list[Review]):
             rank, reason = _fix(item, controls[_key(item)])
             group = (f.claim.id,)
         else:
-            rank, reason, effect = _side(item, examined, losses)
+            rank, reason, effect = _side(item, examined, losses, accepted)
             group = (effect,)
         yield replace(f, priority=rank, support=reason, group=group)

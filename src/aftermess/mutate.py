@@ -194,3 +194,69 @@ def expand(plan: Plan) -> list[Probe]:
             seen.add(key)
             probes.append(Probe(plan=plan, mutation=mutation, **inputs))
     return probes
+
+
+def multiline_variants(plans):
+    """Exercise line boundaries on free text passed to output functions at real call sites."""
+    for plan in plans:
+        if (
+            plan.observe != "stdout"
+            or plan.adapter not in ("direct", "public")
+            or "replay:" not in plan.origin
+            or plan.claim_id
+        ):
+            continue
+        for field in ("args", "kwargs"):
+            values = getattr(plan, field)
+            for key, text in enumerate(values) if isinstance(values, list) else values.items():
+                if (
+                    not isinstance(text, str)
+                    or len(text) > 512
+                    or len(text.splitlines()) != 1
+                    or len(text.split()) < 2
+                    or text.endswith(("\r", "\n"))
+                ):
+                    continue
+                changed = values.copy()
+                changed[key] = text + "\ncontinued"
+                yield replace(plan, **{field: changed}, origin="lines:" + plan.origin, mutations=())
+
+
+def header_variants(plans):
+    """Exercise a high byte on each observed HTTP header without changing other inputs."""
+    seen = set()
+    for plan in plans:
+        if plan.adapter not in {"http", "scenario"} or plan.watch or plan.observe != "return":
+            continue
+        for index, step in enumerate(plan.args):
+            if not isinstance(step, dict):
+                continue
+            if plan.adapter == "scenario" and step.get("op") != "http":
+                continue
+            req = step if plan.adapter == "http" else step.get("request")
+            if not isinstance(req, dict) or not isinstance(req.get("headers"), dict):
+                continue
+            for name, val in req["headers"].items():
+                if not isinstance(val, str) or not val.isascii() or not isinstance(name, str):
+                    continue
+                key = (
+                    plan.entry or str(step.get("entry")),
+                    str(req.get("method")),
+                    str(req.get("path")),
+                    name.casefold(),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                args = [deepcopy(a) for a in plan.args]
+                item = args[index] if plan.adapter == "http" else args[index]["request"]
+                item["headers"][name] = val + "é"
+                yield replace(
+                    plan,
+                    args=args,
+                    mutations=(),
+                    origin="header:" + name.casefold(),
+                    claim_id=None,
+                    check=None,
+                    decision="",
+                )

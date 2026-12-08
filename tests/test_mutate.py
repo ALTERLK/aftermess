@@ -166,3 +166,55 @@ def test_serialized_examples_can_cross_one_container_boundary():
     assert inner.kwargs == {"value": '{"id": 4}'}
     assert wrapped.kwargs == p.kwargs and inner.args == p.args
     assert not list(containers(Plan("t1", args=["not a message", "{bad", "", "[]"])))
+
+
+def test_high_byte_variants_cover_each_header_and_keep_the_original_requests():
+    from aftermess.mutate import header_variants
+
+    before = {
+        "method": "PUT",
+        "path": "/process",
+        "headers": {"Locale": "en", "x-Id": "abc", "Empty": ""},
+    }
+    next_request = {"method": "GET", "path": "/status", "headers": {"locale": "en", "Skip": "é"}}
+    plan = Plan("t", adapter="http", claim_id="q", args=[before, before])
+    scene = Plan(
+        "u",
+        adapter="scenario",
+        args=[{"op": "mkdir", "path": "docs"}, {"op": "http", "request": next_request}],
+    )
+    rows = list(header_variants([plan, scene]))
+    assert [r.origin for r in rows] == [
+        "header:locale",
+        "header:x-id",
+        "header:empty",
+        "header:locale",
+    ]
+    assert all(r.check is None and r.claim_id is None for r in rows)
+    for row, name in zip(rows[:3], before["headers"], strict=True):
+        new = row.args[0]["headers"]
+        assert new == {**before["headers"], name: before["headers"][name] + "é"}
+        assert row.args[1] == before
+    assert rows[-1].args[1]["request"]["headers"]["locale"] == "ené"
+    assert next_request["headers"]["locale"] == "en"
+    assert not list(
+        header_variants([Plan("x", args=[before]), Plan("t", adapter="http", args=[{}, None])])
+    )
+
+
+def test_multiline_neighbors_preserve_all_other_call_arguments():
+    from dataclasses import replace
+
+    from aftermess.mutate import multiline_variants
+
+    seed = Plan(
+        "v",
+        args=["item", "book one"],
+        kwargs={"snippet": "short text", "details": "first\nsecond"},
+        observe="stdout",
+        origin="replay:unchanged:screen.py",
+    )
+    a, b = multiline_variants([seed, replace(seed, observe="return"), replace(seed, origin="")])
+    assert a.args == ["item", "book one\ncontinued"] and a.kwargs == seed.kwargs
+    assert b.args == seed.args and b.kwargs == {**seed.kwargs, "snippet": "short text\ncontinued"}
+    assert seed.args == ["item", "book one"] and seed.kwargs["snippet"] == "short text"
