@@ -3,6 +3,7 @@
 import ast
 import json
 import keyword
+import re
 import textwrap
 from importlib.resources import files
 from pathlib import PurePosixPath
@@ -96,19 +97,99 @@ def _call(value, *, step=False, replay=False) -> int:
     return repeat
 
 
+def _request(request, entry):
+    if not isinstance(request, dict) or request.keys() - {
+        "method",
+        "path",
+        "query",
+        "headers",
+        "json",
+        "body",
+        "select",
+    }:
+        raise ValueError("Expected a local HTTP request")
+    method, path = request.get("method"), request.get("path")
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or path.startswith("//")
+        or "\\" in path
+        or "#" in path
+        or any(ord(c) < 32 for c in path)
+        or not any(
+            method == verb
+            and re.fullmatch(
+                "/".join(
+                    "[^/]+" if part.startswith("{") and part.endswith("}") else re.escape(part)
+                    for part in pattern.split("/")
+                ),
+                path.partition("?")[0],
+            )
+            for verb, pattern in entry.routes
+        )
+    ):
+        raise ValueError("HTTP path or method is not a discovered route")
+    if "body" in request and ("json" in request or not isinstance(request["body"], str)):
+        raise ValueError("Expected one request body")
+    headers = request.get("headers", {})
+    if not isinstance(headers, dict) or not all(
+        isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]+", k) for k, v in headers.items()
+    ):
+        raise ValueError("Invalid request headers")
+    fields = request.get("select", [])
+    if not isinstance(fields, list) or not all(
+        isinstance(k, str) and re.fullmatch(r"(?:status|body|headers|exception)(?:\.[\w-]+)*", k)
+        for k in fields
+    ):
+        raise ValueError("Invalid HTTP output selection")
+    if not isinstance(request.get("query", {}), dict):
+        raise ValueError("Expected query parameters")
+
+
+def _entry(ctx, plan):
+    choices = [
+        e
+        for e in ctx.entries
+        if plan.target in e.targets
+        and e.adapter == plan.adapter
+        and (plan.entry is None or plan.entry == e.id)
+    ]
+    if len(choices) != 1:
+        raise ValueError("Expected one related public entry from both revisions")
+    return choices[0]
+
+
 def render(probe: Probe, ctx: Context) -> str:
     """Bind only scanned definitions. Model data is never interpreted as Python source."""
     plan = probe.plan
     target = next((t for t in ctx.targets if t.id == plan.target), None)
     if not target:
         raise ValueError(f"Unknown target: {plan.target}")
-    if plan.adapter not in {"direct", "mock", "sequence"}:
+    if plan.adapter not in {"direct", "mock", "sequence", "cli", "http", "public"}:
         raise ValueError("Unknown adapter")
     if plan.observe not in {"return", "stdout", "exception", "calls"}:
         raise ValueError("Unknown observation")
     values = {"args": probe.args, "kwargs": probe.kwargs}
     _validate_json([values, plan.receiver])
     _call(values)
+    entry = None
+    if plan.adapter in {"cli", "http", "public"}:
+        entry = _entry(ctx, plan)
+        if plan.receiver is not None and (plan.adapter != "public" or "attrs" in plan.receiver):
+            raise ValueError("Public entries construct their own instances")
+        if plan.adapter == "cli":
+            if probe.kwargs or not all(
+                isinstance(arg, str) and "\0" not in arg for arg in probe.args
+            ):
+                raise ValueError("Expected command arguments as a list of strings")
+        elif plan.adapter == "http":
+            if probe.kwargs or not 1 <= len(probe.args) <= 64:
+                raise ValueError("Expected 1–64 HTTP requests")
+            for request in probe.args:
+                _request(request, entry)
+        target = Target(entry.id, entry.function, entry.old, entry.new)
+    elif plan.entry is not None:
+        raise ValueError("Unexpected entry for direct call")
     if plan.adapter == "sequence":
         calls = probe.args
         # Only a statically recorded receiver history can select another method.
@@ -138,20 +219,25 @@ def render(probe: Probe, ctx: Context) -> str:
         ):
             raise ValueError("Expected an instance method for receiver")
         if "attrs" in receiver:
-            if set(receiver) != {"attrs"} or plan.adapter == "direct":
+            if set(receiver) != {"attrs"} or plan.adapter in {"direct", "public"}:
                 raise ValueError("Only a mock or sequence can supply instance state")
             _attrs(receiver["attrs"])
         else:
             _call(receiver)
-    if plan.adapter != "direct":
+    if plan.adapter in {"mock", "sequence"}:
         _data([receiver, calls])
     config = {
         "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
         "calls": calls,
         "receiver": receiver,
         "observe": plan.observe,
-        "mock": plan.adapter != "direct",
+        "mock": plan.adapter in {"mock", "sequence"},
+        "adapter": plan.adapter,
+        "entry_file": entry.file if entry else None,
     }
     data = json.dumps(config, ensure_ascii=True, allow_nan=False)
     harness = files("aftermess").joinpath("_probe.py").read_text(encoding="utf-8")
+    if plan.adapter in {"http", "cli"}:
+        harness += "\n" + files("aftermess").joinpath("_public.py").read_text(encoding="utf-8")
+        return harness + f"\nmain({data!r}, _public)\n"
     return harness + f"\nmain({data!r})\n"

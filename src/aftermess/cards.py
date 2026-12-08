@@ -11,6 +11,7 @@ def _input(finding: Finding) -> dict:
     return {
         "target": probe.plan.target,
         "adapter": probe.plan.adapter,
+        **({"entry": probe.plan.entry} if probe.plan.entry else {}),
         "receiver": probe.plan.receiver,
         "args": probe.args,
         "kwargs": probe.kwargs,

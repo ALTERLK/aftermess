@@ -7,7 +7,7 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import asdict, replace
 
-from . import model, mutate
+from . import entrypoints, model, mutate
 from .schema import Mutation, parse_plans
 
 
@@ -259,6 +259,9 @@ def plan(ctx, claims, *, provider, cache_dir, issues):
     graph, callers, line_parsers = _links(ctx)
     by_id = {c.id: c for c in claims}
     for payload in requests(ctx, claims, graph=graph):
+        public = entrypoints.describe(ctx.entries, {f["id"] for f in payload["functions"]})
+        if public:
+            payload["public_entries"] = public
         data = model.request_json(
             model.prompt("generate_branches"), payload, provider=provider, cache_dir=cache_dir
         )

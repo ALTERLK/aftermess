@@ -49,6 +49,25 @@ class Boundary:
 
 
 @dataclass(frozen=True)
+class Entry:
+    """A shared caller, application factory or script found in both snapshots."""
+
+    adapter: str
+    file: str
+    function: str
+    targets: tuple[str, ...]
+    old: Definition | None = None
+    new: Definition | None = None
+    routes: tuple[tuple[str, str], ...] = ()
+    options: tuple[str, ...] = ()
+    related_routes: tuple[tuple[str, str, str], ...] = ()
+
+    @property
+    def id(self) -> str:
+        return f"{self.adapter}:{self.file}" + (f":{self.function}" if self.function else "")
+
+
+@dataclass(frozen=True)
 class Context:
     old: str
     new: str
@@ -61,6 +80,7 @@ class Context:
     aliases: dict[str, str] = field(default_factory=dict)
     boundaries: tuple[Boundary, ...] = ()
     replays: tuple["Plan", ...] = ()
+    entries: tuple[Entry, ...] = ()
 
     @property
     def planning_targets(self) -> tuple[Target, ...]:
@@ -113,6 +133,7 @@ class Plan:
     receiver: dict | None = None
     origin: str = ""
     decision: str = ""
+    entry: str | None = None
 
 
 @dataclass(frozen=True)
@@ -301,6 +322,7 @@ def parse_plans(
                 "observe",
                 "check",
                 "receiver",
+                "entry",
             },
         )
         target = row.get("target")
@@ -322,7 +344,16 @@ def parse_plans(
         kwargs = row.get("kwargs", {})
         if not isinstance(kwargs, dict):
             raise ValueError("kwargs must be an object")
-        adapter = _choice(row.get("adapter", "direct"), "adapter", {"direct", "sequence", "mock"})
+        adapter = _choice(
+            row.get("adapter", "direct"),
+            "adapter",
+            {"direct", "sequence", "mock", "cli", "http", "public"},
+        )
+        entry = row.get("entry")
+        if entry is not None:
+            _text(entry, "entry")
+            if adapter not in {"cli", "http", "public"}:
+                raise ValueError("Unexpected public entry")
         observe = _choice(
             row.get("observe", "return"), "observe", {"return", "stdout", "exception", "calls"}
         )
@@ -344,6 +375,7 @@ def parse_plans(
                 observe=observe,
                 check=check,
                 receiver=deepcopy(receiver),
+                entry=entry,
             )
         )
     return plans

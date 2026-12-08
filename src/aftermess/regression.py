@@ -122,6 +122,9 @@ def _recorded(data: dict, meta: dict, text: str, log: pipeline.Diagnostics) -> l
     log.issues.extend(data.get("issues", []))
 
     def key(probe):
+        # Older records predate optional entry identifiers.
+        if isinstance(probe, dict) and probe["plan"].get("entry") is None:
+            probe = {**probe, "plan": {k: v for k, v in probe["plan"].items() if k != "entry"}}
         return json.dumps(probe, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
     rejected = Counter(key(i["probe"]) for i in log.issues if i["stage"] == "render")
