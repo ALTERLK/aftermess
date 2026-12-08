@@ -45,7 +45,11 @@ def local_settings(path: Path):
 
 
 def prompt(name: str) -> str:
-    return files("aftermess").joinpath("prompts", name + ".txt").read_text(encoding="utf-8")
+    folder = files("aftermess").joinpath("prompts")
+    text = folder.joinpath(name + ".txt").read_text(encoding="utf-8")
+    if name in {"generate", "generate_branches"}:
+        text += "\n" + folder.joinpath("scenarios.txt").read_text(encoding="utf-8")
+    return text
 
 
 def _setting(name: str) -> str:

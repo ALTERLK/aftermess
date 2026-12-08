@@ -5,9 +5,12 @@ import json
 import keyword
 import re
 import textwrap
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import PurePosixPath
 
+from . import scenarios
+from .runner import UPGRADE
 from .schema import Context, Definition, Probe, Target, _validate_json
 
 
@@ -56,29 +59,27 @@ def _binding(target: Target, side: Definition | None) -> dict | None:
     return {"module": ".".join(parts), "file": side.file, "names": names}
 
 
-def _data(value) -> None:
-    if isinstance(value, list):
-        for item in value:
-            _data(item)
-    if isinstance(value, dict):
-        if any(key.startswith("$") for key in value):
-            if set(value) == {"$object"}:
-                _attrs(value["$object"])
-            elif set(value) == {"$return"}:
-                _data(value["$return"])
-            else:
-                raise ValueError("Unknown mock data")
-        else:
-            for item in value.values():
-                _data(item)
+def _scene_entry(ctx, entry):
+    target = Target(entry.id, entry.function, entry.old, entry.new)
+    return {
+        "id": entry.id,
+        "file": entry.file,
+        "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
+    }
 
 
-def _attrs(value) -> None:
-    if not isinstance(value, dict):
-        raise ValueError("Expected an attribute map")
-    for name, item in value.items():
-        _name(name)
-        _data(item)
+def _resource_binding(item):
+    path = PurePosixPath(item["file"])
+    parts = list(path.with_suffix("").parts)
+    if parts[0] == "src" and len(parts) > 1:
+        parts.pop(0)
+    if parts[-1] == "__init__":
+        parts.pop()
+    if not parts or path.is_absolute() or ".." in parts:
+        raise ValueError("Unknown resource module")
+    for part in [*parts, item["name"]]:
+        _name(part)
+    return {"module": ".".join(parts), "file": item["file"], "names": [item["name"]]}
 
 
 def _call(value, *, step=False, replay=False) -> int:
@@ -165,7 +166,7 @@ def render(probe: Probe, ctx: Context) -> str:
     target = next((t for t in ctx.targets if t.id == plan.target), None)
     if not target:
         raise ValueError(f"Unknown target: {plan.target}")
-    if plan.adapter not in {"direct", "mock", "sequence", "cli", "http", "public"}:
+    if plan.adapter not in {"direct", "sequence", "cli", "http", "public", "scenario"}:
         raise ValueError("Unknown adapter")
     if plan.observe not in {"return", "stdout", "exception", "calls"}:
         raise ValueError("Unknown observation")
@@ -189,8 +190,24 @@ def render(probe: Probe, ctx: Context) -> str:
                 _request(request, entry)
         target = Target(entry.id, entry.function, entry.old, entry.new)
     elif plan.entry is not None:
-        raise ValueError("Unexpected entry for direct call")
-    if plan.adapter == "sequence":
+        if plan.adapter not in {"scenario", "sequence"}:
+            raise ValueError("Unexpected entry for direct call")
+        entry = next(
+            (e for e in ctx.entries if e.id == plan.entry and plan.target in e.targets), None
+        )
+        if entry is None or (plan.adapter == "sequence" and entry.adapter != "public"):
+            raise ValueError("Unknown shared entry")
+        if entry.adapter == "public":
+            target = Target(entry.id, entry.function, entry.old, entry.new)
+    extra = scenarios.options(ctx, replace(plan, args=probe.args, kwargs=probe.kwargs))
+    if plan.adapter == "scenario":
+        scene = scenarios.prepare(
+            ctx, target, probe, _request, lambda entry: _scene_entry(ctx, entry)
+        )
+        scene["classes"] = {key: _resource_binding(item) for key, item in scene["classes"].items()}
+        extra.update(scene)
+        calls = probe.args
+    elif plan.adapter == "sequence":
         calls = probe.args
         # Only a statically recorded receiver history can select another method.
         replay = any(
@@ -218,26 +235,29 @@ def render(probe: Probe, ctx: Context) -> str:
             or target.function.endswith(".__init__")
         ):
             raise ValueError("Expected an instance method for receiver")
-        if "attrs" in receiver:
-            if set(receiver) != {"attrs"} or plan.adapter in {"direct", "public"}:
-                raise ValueError("Only a mock or sequence can supply instance state")
-            _attrs(receiver["attrs"])
-        else:
-            _call(receiver)
-    if plan.adapter in {"mock", "sequence"}:
-        _data([receiver, calls])
+        _call(receiver)
+    if plan.adapter not in {"scenario", "http"}:
+        scenarios._input([receiver, calls], {})
     config = {
         "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
         "calls": calls,
         "receiver": receiver,
         "observe": plan.observe,
-        "mock": plan.adapter in {"mock", "sequence"},
+        **extra,
         "adapter": plan.adapter,
         "entry_file": entry.file if entry else None,
     }
     data = json.dumps(config, ensure_ascii=True, allow_nan=False)
-    harness = files("aftermess").joinpath("_probe.py").read_text(encoding="utf-8")
-    if plan.adapter in {"http", "cli"}:
-        harness += "\n" + files("aftermess").joinpath("_public.py").read_text(encoding="utf-8")
-        return harness + f"\nmain({data!r}, _public)\n"
-    return harness + f"\nmain({data!r})\n"
+    modules = ["_probe", "_external", "_scene"]
+    if plan.adapter in {"http", "cli", "scenario"}:
+        modules.append("_public")
+    harness = "\n".join(
+        files("aftermess").joinpath(m + ".py").read_text(encoding="utf-8") for m in modules
+    )
+    if extra.get("split") is not None:
+        harness = UPGRADE + harness
+    hooks = "_public, _Client, _command" if "_public" in modules else "None, None, None"
+    return (
+        harness
+        + f"\nmain({data!r}, _install, _scene, _watch, _plain, _materialize, {hooks}, _resolve_refs)\n"
+    )

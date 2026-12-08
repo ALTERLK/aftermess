@@ -6,6 +6,7 @@ import json
 import os
 import runpy
 import sys
+import traceback
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -31,6 +32,7 @@ def _command(file, argv):
         raise ImportError("Invalid command script")
     original, paths = sys.argv, sys.path[:]
     code = 0
+    failure = {}
     with _capture(redirect_stdout) as out, _capture(redirect_stderr) as err:
         sys.argv = [str(path), *argv]
         sys.path.insert(0, str(path.parent))
@@ -42,9 +44,13 @@ def _command(file, argv):
                 code = 1
             else:
                 code = exc.code or 0
+        except Exception as exc:
+            code = 1
+            failure = {"exception": type(exc).__name__, "message": str(exc)}
+            sys.stderr.writelines(traceback.format_exception_only(type(exc), exc))
         finally:
             sys.argv, sys.path[:] = original, paths
-        return {"exit_code": code, "stdout": _text(out), "stderr": _text(err)}
+        return {"exit_code": code, "stdout": _text(out), "stderr": _text(err), **failure}
 
 
 def _reply(status, headers, body, request, failure=None):

@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import boundaries, branches, entrypoints, model, mutate, replay
+from . import boundaries, branches, entrypoints, model, mutate, replay, resources
 from .schema import Claim, Context, Plan, Probe, Target, parse_plans
 
 # Bound response size when a single commit touches many definitions.
@@ -25,7 +25,16 @@ def _function(t: Target) -> dict:
 
 def _key(p: Probe) -> str:
     return json.dumps(
-        [p.plan.adapter, p.plan.entry, p.plan.receiver, p.args, p.kwargs],
+        [
+            p.plan.adapter,
+            p.plan.entry,
+            p.plan.stubs,
+            p.plan.env,
+            p.plan.watch,
+            p.plan.receiver,
+            p.args,
+            p.kwargs,
+        ],
         sort_keys=True,
         allow_nan=False,
     )
@@ -87,6 +96,7 @@ def plan(
                 cache_dir=cache_dir,
                 issues=issues,
                 entries=entrypoints.describe(ctx.entries, ids),
+                catalog=resources.describe(ctx, batch),
             )
         )
     plans = [replace(p, target=ctx.aliases.get(p.target, p.target)) for p in plans]
@@ -105,6 +115,9 @@ def plan(
                 p.claim_id,
                 p.adapter,
                 p.entry,
+                p.env,
+                p.stubs,
+                p.watch,
                 p.receiver,
                 p.args,
                 p.kwargs,
@@ -127,13 +140,15 @@ def _batch(
     cache_dir: Path,
     issues: list[dict] | None = None,
     entries=(),
+    catalog=None,
 ) -> list[Plan]:
     data = model.request_json(
         model.prompt("generate"),
         {
             "claims": [asdict(c) for c in claims],
             "functions": [_function(t) for t in functions],
-            "adapters": ["direct", "mock", "sequence", "cli", "http", "public"],
+            "adapters": ["direct", "sequence", "cli", "http", "public", "scenario"],
+            "catalog": catalog,
             "entries": entries,
         },
         provider=provider,

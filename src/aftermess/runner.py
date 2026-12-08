@@ -17,6 +17,7 @@ from .environment import placeholders, system_env
 from .schema import Observation, Pair
 
 TIMEOUT = 10
+UPGRADE = "# two-phase state transfer\n"
 
 # Preserve the actual exception class even for multiline messages and chained errors.
 LAUNCHER = """
@@ -135,6 +136,9 @@ def run_once(
     repo: Path,
     revision: str | None = None,
     defaults: dict[str, str] | None = None,
+    *,
+    state: Path | None = None,
+    phase: str = "single",
 ) -> Observation:
     env = _child_env()
     for name, value in (defaults if defaults is not None else placeholders(tree)).items():
@@ -144,7 +148,12 @@ def run_once(
     env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     with _run_directory(tree.parent) as temp:
         folder = str(temp)
+        if state is None:
+            state = temp / "state"
+            state.mkdir()
         env.update(
+            AFTERMESS_STATE=str(state),
+            AFTERMESS_PHASE=phase,
             TMPDIR=folder,
             TEMP=folder,
             TMP=folder,
@@ -190,6 +199,13 @@ def run_once(
         }
 
 
+def _clean(repo, tree, sha):
+    state = git(tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all")
+    if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
+        git(repo, "worktree", "remove", "--force", str(tree))
+        git(repo, "worktree", "add", "--detach", str(tree), sha)
+
+
 def repeat(
     script: Path,
     repo: Path,
@@ -201,14 +217,60 @@ def repeat(
     runs = []
     for _ in range(2):
         # The checkout is also the working directory. Discard any writes between runs.
-        state = git(
-            tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all"
-        )
-        if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
-            git(repo, "worktree", "remove", "--force", str(tree))
-            git(repo, "worktree", "add", "--detach", str(tree), sha)
+        _clean(repo, tree, sha)
         runs.append(run_once(script, tree, python, repo, sha, defaults))
     return runs
+
+
+def _upgrade(script, repo, trees, revisions, python, envs):
+    """Run a fresh old writer per trial. Use its original directory for the new reader."""
+    before, after = [], []
+    for _ in range(2):
+        with _run_directory(trees[0].parent) as folder:
+            shared = folder / "shared"
+            shared.mkdir()
+            _clean(repo, trees[0], revisions[0])
+            seed = run_once(
+                script, trees[0], python, repo, revisions[0], envs[0], state=shared, phase="write"
+            )
+            if seed["timeout"] or seed["exit_code"]:
+                failed = {
+                    **seed,
+                    "exception": "StateSetupError",
+                    "message": str((seed["exception"], seed["message"])),
+                }
+                before.append(failed)
+                after.append(dict(failed))
+                continue
+            control = folder / "snapshot"
+            if shared.is_symlink() or shared.resolve().parent != folder.resolve():
+                raise ValueError("Invalid state root")
+            for file in shared.rglob("*"):
+                if file.is_symlink() or not file.resolve().is_relative_to(shared):
+                    raise ValueError("Links are not allowed in transferred state")
+            shutil.copytree(shared, control)
+            for i, out in enumerate((before, after)):
+                if i:
+                    # Restore the snapshot at the same path, including any absolute file keys.
+                    if shared.exists():
+                        if shared.is_symlink() or shared.resolve().parent != folder.resolve():
+                            raise ValueError("Invalid state root")
+                        shared.rename(folder / "after-control")
+                    control.rename(shared)
+                _clean(repo, trees[i], revisions[i])
+                out.append(
+                    run_once(
+                        script,
+                        trees[i],
+                        python,
+                        repo,
+                        revisions[i],
+                        envs[i],
+                        state=shared,
+                        phase="read",
+                    )
+                )
+    return before, after
 
 
 def outcome(run: Observation) -> tuple[str, str | None]:
@@ -283,7 +345,12 @@ def run_pair(
             stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
         envs = [placeholders(tree) for tree in trees]
         for script in scripts:
-            before = repeat(script, repo, trees[0], revisions[0], executable, envs[0])
-            after = repeat(script, repo, trees[1], revisions[1], executable, envs[1])
+            with script.open("rb") as stream:
+                upgrade = stream.readline(64).rstrip() == UPGRADE.rstrip().encode()
+            if upgrade:
+                before, after = _upgrade(script, repo, trees, revisions, executable, envs)
+            else:
+                before = repeat(script, repo, trees[0], revisions[0], executable, envs[0])
+                after = repeat(script, repo, trees[1], revisions[1], executable, envs[1])
             results.append(Pair(name=script.name, **interpreter, **summarize(before, after)))
     return results

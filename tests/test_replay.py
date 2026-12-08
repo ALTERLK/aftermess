@@ -92,10 +92,11 @@ raise AssertionError
     assert not (box.repo / "secret").exists()
 
 
-def test_dynamic_constructor_reuses_a_compatible_sibling_mock(box):
+def test_dynamic_constructor_reuses_a_compatible_real_provider(box):
     _write(
         box, "client.py", "from sample import Service\ndef app(source): return Service(source)\n"
     )
+    _write(box, "provider.py", "class Provider:\n    def find(self): return [3,5]\n")
     a = box.commit(
         """\
 class Service:
@@ -125,14 +126,22 @@ class Service:
     )
     ctx = context.collect(box.repo, a, b)
     keys = {t.function: t.id for t in ctx.targets}
-    receiver = {"args": [{"$object": {"find": {"$return": [3, 5]}}}]}
-    stub = Plan(keys["Service._lookup"], adapter="mock", receiver=receiver)
-    incompatible = replace(stub, receiver={"args": [*receiver["args"], *receiver["args"]]})
-    (p,) = replay.recover(ctx, [incompatible, stub])
-    assert p.target == keys["Service.query"] and p.args == ["status"] and p.receiver == receiver
+    prefix = [
+        {"op": "new", "class": "Provider", "save": "source"},
+        {"op": "new", "class": "Service", "args": [{"$ref": "source"}], "save": "service"},
+    ]
+    plan = Plan(
+        keys["Service._lookup"], adapter="scenario", args=[*prefix, {"op": "call", "on": "service"}]
+    )
+    incompatible = replace(
+        plan, args=[prefix[0], {**prefix[1], "args": [{"$ref": "source"}, None]}]
+    )
+    (p,) = replay.recover(ctx, [incompatible, plan])
+    assert p.target == keys["Service.query"] and p.args[:-1] == prefix
+    assert p.args[-1]["args"] == ["status"]
     assert p.origin.startswith("adapted:") and not p.claim_id
     pair = _run(box, ctx, p)
-    assert pair.old[0]["stdout"].strip() == "[3, 5]" and pair.new[0]["stdout"].strip() == "true"
+    assert pair.old[0]["stdout"].strip() == "[[3, 5]]" and pair.new[0]["stdout"].strip() == "[true]"
 
 
 def test_unchanged_procedural_history_does_not_cross_scopes(box):

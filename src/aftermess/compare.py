@@ -31,14 +31,28 @@ def _contains(actual, expected, text):
     return _equal(actual, expected)
 
 
-def passes(check: Check, run: Observation, old: Observation) -> bool:
+def _failed_entry(data, adapter):
+    if adapter not in {"http", "cli", "scenario"}:
+        return False
+    rows = data if isinstance(data, list) else [data]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if adapter != "cli" and type(row.get("status")) is int and row["status"] >= 500:
+            return True
+        if adapter != "http" and row.get("exit_code") and ("stderr" in row or "stdout" in row):
+            return True
+    return False
+
+
+def passes(check: Check, run: Observation, old: Observation, adapter: str = "direct") -> bool:
     """An exception is not successful evidence for a negative substring test."""
     if check.op == "unchanged":
         return outcome(run) == outcome(old)
     if outcome(run)[0] != "stdout":
         return False
     if check.op == "no_error":
-        return True
+        return not _failed_entry(value(run["stdout"]), adapter)
     text = run["stdout"]
     actual = value(text)
     if check.op == "equals":
@@ -89,7 +103,7 @@ def compare(claim: Claim | None, probe: Probe, pair: Pair) -> Finding | None:
             if changed:
                 return Finding("side_effect", probe, pair, claim, "新增字段之外的内容发生变化")
             return None
-        if check and not passes(check, new, old):
+        if check and not passes(check, new, old, probe.plan.adapter):
             return Finding("not_fixed", probe, pair, claim, "新版未通过承诺检查")
         if not changed and (not check or check.op != "unchanged"):
             return Finding("not_fixed", probe, pair, claim, "修复前后结果相同")

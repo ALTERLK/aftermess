@@ -12,6 +12,11 @@ def _input(finding: Finding) -> dict:
         "target": probe.plan.target,
         "adapter": probe.plan.adapter,
         **({"entry": probe.plan.entry} if probe.plan.entry else {}),
+        **{
+            key: getattr(probe.plan, key)
+            for key in ("env", "stubs", "watch")
+            if getattr(probe.plan, key)
+        },
         "receiver": probe.plan.receiver,
         "args": probe.args,
         "kwargs": probe.kwargs,

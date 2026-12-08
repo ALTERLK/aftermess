@@ -129,6 +129,25 @@ def audit(
                 path.write_bytes(script.encode())
                 scripts.append(path)
                 probes.append((index, probe))
+        if collect_issues:
+            staged = {
+                p.plan.claim_id
+                for _, p in probes
+                if p.plan.adapter == "scenario"
+                or p.plan.adapter == "http"
+                and len(p.args) > 1
+                or p.plan.adapter == "sequence"
+                and sum(s.get("repeat", 1) for s in p.args) > 1
+            }
+            for claim in extracted:
+                if claim.id not in staged:
+                    issues.append(
+                        {
+                            "stage": "scenario",
+                            "claim": claim.id,
+                            "error": "No runnable multi-step plan",
+                        }
+                    )
         pairs = runner.run_pair(
             repo, ctx.old, ctx.new, scripts, python=python, worktrees_dir=worktrees_dir
         )

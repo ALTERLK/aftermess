@@ -68,6 +68,22 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Resource:
+    id: str
+    file: str
+    name: str
+    constructor: str
+    methods: dict[str, str]
+    external_mappings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Service:
+    id: str
+    kind: str
+
+
+@dataclass(frozen=True)
 class Context:
     old: str
     new: str
@@ -81,6 +97,10 @@ class Context:
     boundaries: tuple[Boundary, ...] = ()
     replays: tuple["Plan", ...] = ()
     entries: tuple[Entry, ...] = ()
+    resources: tuple[Resource, ...] = ()
+    services: tuple[Service, ...] = ()
+    variables: tuple[str, ...] = ()
+    actions: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def planning_targets(self) -> tuple[Target, ...]:
@@ -104,11 +124,11 @@ class Mutation:
 
     def parts(self) -> tuple[str | int, ...]:
         """Paths select JSON items, e.g. args[0].text or kwargs.options[2]."""
-        if not re.fullmatch(r"(?:args\[[0-9]+\]|kwargs\.\w+)(?:\[[0-9]+\]|\.\w+)*", self.path):
+        if not re.fullmatch(r"(?:args\[[0-9]+\]|kwargs\.\w+)(?:\[[0-9]+\]|\.\w[\w-]*)*", self.path):
             raise ValueError(f"Invalid mutation path: {self.path}")
         return tuple(
             int(index) if index else name
-            for name, index in re.findall(r"(\w+)|\[([0-9]+)\]", self.path)
+            for name, index in re.findall(r"(\w[\w-]*)|\[([0-9]+)\]", self.path)
         )
 
 
@@ -134,6 +154,9 @@ class Plan:
     origin: str = ""
     decision: str = ""
     entry: str | None = None
+    stubs: dict = field(default_factory=dict)
+    env: dict = field(default_factory=dict)
+    watch: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -323,6 +346,9 @@ def parse_plans(
                 "check",
                 "receiver",
                 "entry",
+                "env",
+                "stubs",
+                "watch",
             },
         )
         target = row.get("target")
@@ -344,22 +370,28 @@ def parse_plans(
         kwargs = row.get("kwargs", {})
         if not isinstance(kwargs, dict):
             raise ValueError("kwargs must be an object")
-        adapter = _choice(
-            row.get("adapter", "direct"),
-            "adapter",
-            {"direct", "sequence", "mock", "cli", "http", "public"},
-        )
+        # Old observation files can still be compared. A live plan always has
+        # a target catalog, and rendering rejects archived substitutes too.
+        adapters = {"direct", "sequence", "cli", "http", "public", "scenario"}
+        if targets is None:
+            adapters.add("mock")
+        adapter = _choice(row.get("adapter", "direct"), "adapter", adapters)
         entry = row.get("entry")
         if entry is not None:
             _text(entry, "entry")
-            if adapter not in {"cli", "http", "public"}:
+            if adapter not in {"cli", "http", "public", "scenario"}:
                 raise ValueError("Unexpected public entry")
         observe = _choice(
             row.get("observe", "return"), "observe", {"return", "stdout", "exception", "calls"}
         )
         receiver = row.get("receiver")
+        if not all(isinstance(row.get(k, {}), dict) for k in ("env", "stubs", "watch")):
+            raise ValueError("Expected mappings for env, stubs and watch")
         if receiver is not None:
-            _object(receiver, {"args", "kwargs", "attrs"})
+            fields = {"args", "kwargs"}
+            if targets is None:
+                fields.add("attrs")
+            _object(receiver, fields)
         mutations = _list(row.get("mutations", []), "mutations")
         check = row.get("check")
         if claim_id is not None or check is not None:
@@ -376,6 +408,9 @@ def parse_plans(
                 check=check,
                 receiver=deepcopy(receiver),
                 entry=entry,
+                env=deepcopy(row.get("env", {})),
+                stubs=deepcopy(row.get("stubs", {})),
+                watch=deepcopy(row.get("watch")),
             )
         )
     return plans

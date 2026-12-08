@@ -7,7 +7,7 @@ from collections import defaultdict
 from copy import deepcopy
 from dataclasses import asdict, replace
 
-from . import entrypoints, model, mutate
+from . import entrypoints, model, mutate, resources
 from .schema import Mutation, parse_plans
 
 
@@ -260,6 +260,8 @@ def plan(ctx, claims, *, provider, cache_dir, issues):
     by_id = {c.id: c for c in claims}
     for payload in requests(ctx, claims, graph=graph):
         public = entrypoints.describe(ctx.entries, {f["id"] for f in payload["functions"]})
+        keys = {f["id"] for f in payload["functions"]}
+        payload["catalog"] = resources.describe(ctx, [t for t in ctx.targets if t.id in keys])
         if public:
             payload["public_entries"] = public
         data = model.request_json(
