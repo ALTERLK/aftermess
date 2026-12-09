@@ -7,8 +7,8 @@ from pathlib import Path
 
 import yaml
 
-from . import cards, judge, mutate, pipeline, runner
-from .schema import Card, Check, Label, Mutation, Pair, Plan, Score, parse_claims
+from . import cards, judge, pipeline, recordings
+from .schema import Card, Label, Score
 
 
 @dataclass(frozen=True)
@@ -112,58 +112,28 @@ def _score(case: Path, selected: list[Card]) -> Score | None:
     return judge.score(selected, gold)
 
 
-def _recorded(data: dict, meta: dict, text: str, log: pipeline.Diagnostics) -> list[Card]:
-    """Reuse plan-only outputs as data. No source, provider, code execution or labels needed."""
-    if (data["old"], data["new"]) != (meta["parent"], meta["commit"]):
-        raise ValueError("Cached revisions do not match the case")
-    promises = parse_claims({"claims": data["claims"]}, explanation=text)
-    functions = {}
-    probes, pairs = [], []
+def _recorded(
+    data: dict,
+    meta: dict,
+    text: str,
+    log: pipeline.Diagnostics,
+    *,
+    include_plans: tuple[Path, ...] = (),
+) -> list[Card]:
+    """Review data without requesting new inputs, running scripts or reading labels."""
+    old, new = meta["parent"], meta["commit"]
+    saved = recordings.select(include_plans, old, new, data.get("id"))
+    prior, keys = recordings.previous([*saved, *data.get("included", [])], old, new, text)
+    batch = recordings.read(data, old, new, text, prior=keys)
     log.issues.extend(data.get("issues", []))
-
-    def key(probe):
-        # Older records predate optional entry identifiers.
-        if isinstance(probe, dict):
-            probe = {
-                **probe,
-                "plan": {
-                    k: v
-                    for k, v in probe["plan"].items()
-                    if k not in {"entry", "env", "watch", "stubs"} or v
-                },
-            }
-        return json.dumps(probe, sort_keys=True, ensure_ascii=False, allow_nan=False)
-
-    rejected = Counter(key(i["probe"]) for i in log.issues if i["stage"] == "render")
-    for row in data["plans"]:
-        details = {k: v for k, v in row.items() if k not in ("file", "function", "probes")}
-        details["mutations"] = tuple(Mutation(**m) for m in details.get("mutations", []))
-        if details.get("check"):
-            details["check"] = Check(**details["check"])
-        seed = Plan(**details)
-        name = f"{row['file']}:{row['function']}"
-        if functions.setdefault(seed.target, name) != name:
-            raise ValueError("Inconsistent cached target")
-        expected = {p.mutation: p for p in mutate.expand(seed)}
-        for item in row["probes"]:
-            mutation = Mutation(**item["mutation"]) if item["mutation"] else None
-            probe = expected.pop(mutation, None)
-            if not probe or key([probe.args, probe.kwargs]) != key([item["args"], item["kwargs"]]):
-                raise ValueError("Cached input does not match its plan")
-            pair = Pair(**item["result"])
-            if pair.name != f"p{len(pairs) + 1:03d}.py" or len(pair.old) != 2 or len(pair.new) != 2:
-                raise ValueError("Invalid cached probe order or repetition count")
-            summary = runner.summarize(pair.old, pair.new)
-            if any(getattr(pair, k) != v for k, v in summary.items()):
-                raise ValueError("Inconsistent cached observations")
-            probes.append(probe)
-            pairs.append(pair)
-        for omitted in expected.values():
-            rejected[key(asdict(omitted))] -= 1
-    if any(rejected.values()):
-        raise ValueError("Incomplete cached probe set")
     return pipeline.review(
-        probes, pairs, functions, promises, tuple(data["announced_fields"]), diagnostics=log
+        batch.probes,
+        batch.pairs,
+        batch.functions,
+        batch.claims,
+        batch.fields,
+        previous=prior,
+        diagnostics=log,
     )
 
 
@@ -178,8 +148,12 @@ def run_case(case: Path, *, recorded: dict | None = None, **options) -> CaseResu
     if recorded is not None:
         if recorded["id"] != case.name:
             raise ValueError("Cached case ID mismatch")
-        selected = _recorded(recorded, meta, text, log)
+        selected = _recorded(
+            recorded, meta, text, log, include_plans=options.get("include_plans", ())
+        )
     else:
+        if options.get("include_plans"):
+            options["case_id"] = case.name
         selected = pipeline.audit(
             repo, meta["parent"], meta["commit"], text, diagnostics=log, **options
         )

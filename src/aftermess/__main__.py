@@ -21,6 +21,12 @@ def main(argv: list[str] | None = None, **options) -> int:
         action="store_true",
         help="Run both revisions and report claims, inputs and raw observations without review",
     )
+    common.add_argument(
+        "--include-plan",
+        type=Path,
+        action="append",
+        help="Keep verified observations for the same revisions from an earlier plan report (repeatable)",
+    )
     parser = argparse.ArgumentParser(prog="aftermess", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     audit = commands.add_parser("audit", parents=[common], help="Review two commits")
@@ -42,6 +48,8 @@ def main(argv: list[str] | None = None, **options) -> int:
     args = parser.parse_args(argv)
     options.setdefault("python", args.python)
     options.setdefault("cache_dir", args.cache_dir)
+    if args.include_plan:
+        options["include_plans"] = tuple(args.include_plan)
     if args.plan_only:
         options["plan_only"] = True
     try:
