@@ -1,0 +1,181 @@
+"""Contract and evidence checks on invented inputs."""
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from aftermess import cards, pipeline, runner
+from aftermess.normalize import normalize
+from aftermess.schema import Check, Claim, Pair, Plan, Probe
+
+
+def observation(data):
+    error = isinstance(data, BaseException)
+    return dict(
+        stdout="" if error else json.dumps(data),
+        exception=type(data).__name__ if error else None,
+        message=str(data) if error else None,
+        exit_code=int(error),
+        timeout=False,
+    )
+
+
+def sample(name, a, b):
+    return Pair(
+        name,
+        python_executable="",
+        python_version="",
+        **runner.summarize([observation(a)] * 2, [observation(b)] * 2),
+    )
+
+
+def review(probes, rows, claims=()):
+    log = pipeline.Diagnostics()
+    chosen = pipeline.review(
+        probes,
+        rows,
+        {q.plan.target: q.plan.target for q in probes},
+        list(claims),
+        (),
+        diagnostics=log,
+    )
+    return chosen, log
+
+
+def test_threshold_rejects_weak_backfill_and_keeps_an_observed_state_change():
+    items = [
+        Probe(Plan("f"), [1], {}),
+        Probe(Plan("g", adapter="scenario", origin="state:write"), [{"op": "call"}] * 2, {}),
+    ]
+    chosen, log = review(items, [sample("a", 3, 4), sample("b", [2, 2], [2, 3])])
+    assert [c.finding.priority for c in chosen] == [3]
+    assert [(d["priority"], d["status"]) for d in log.candidates] == [
+        (2, "低于出卡门槛"),
+        (3, "出卡"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "kind", ["str", "dict", "list", "int", "NoneType", "types.SimpleNamespace"]
+)
+def test_cannot_assess_missing_builtin_or_stub_attributes(kind):
+    err = AttributeError(f"'{kind}' object has no attribute 'save'")
+    chosen, log = review([Probe(Plan("f"), ["x"], {})], [sample("a", err, err)])
+    assert not chosen and not log.candidates
+    assert log.as_dict()["unevaluable_count"] == 1
+
+
+def test_different_type_misuses_are_not_compared_but_domain_objects_are():
+    a = AttributeError("'list' object has no attribute 'run'")
+    b = TypeError("string indices must be integers")
+    assert not normalize(sample("a", a, b), None)
+    domain = AttributeError("'Queue' object has no attribute 'run'")
+    assert normalize(sample("b", domain, domain), None)
+
+
+def test_empty_boundary_validation_and_invalid_command_cannot_fill_slots():
+    bad = {
+        "stderr": "usage: read file\nread: error: the following arguments are required: file",
+        "exit_code": 2,
+        "stdout": "",
+    }
+    qs = [
+        Probe(Plan("f", origin="boundary:limit"), [""], {}),
+        Probe(Plan("g", origin="boundary:limit"), [12], {}),
+        Probe(Plan("h", env={"LIMIT": ""}, origin="boundary:limit"), [], {}),
+        Probe(Plan("i", adapter="cli"), [], {}),
+        Probe(Plan("j", origin="replay:unchanged:app.py"), [1, 2], {}),
+    ]
+    rows = [sample(k, 1, ValueError("invalid limit")) for k in "abc"]
+    rows += [
+        sample("d", bad, {"exit_code": 1, "stderr": "error", "stdout": ""}),
+        sample("e", TypeError("too many positional arguments"), ValueError("syntax error")),
+    ]
+    chosen, log = review(qs, rows)
+    assert [f.finding.evidence.name for f in chosen] == ["b"]
+    assert all(x["priority"] < 3 for x in log.candidates if x["probe"] != "b")
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("/tmp/tmpasdf4567/out.csv", "/tmp/tmpa_9zx614/out.csv"),
+        (r"F:\Temp\tmpabcd1234\report", r"F:\Temp\tmpabcd4567\report"),
+        ("/run/old-12a45bc8/p/lib", "/run/new-909za22b/p/lib"),
+        ("<Some object at 0xFFabc>", "<Some object at 0x8888>"),
+    ],
+)
+def test_generated_paths_and_addresses_are_normalized_not_destroyed(before, after):
+    pair = sample("a", {"output": before}, {"output": after})
+    p = normalize(pair, None)
+    assert p.old == p.new and p.reasons and p.original == pair
+    assert not review([Probe(Plan("f"), ["x"], {})], [pair])[1].candidates
+    kept = normalize(sample("b", before + "/left", after + "/right"), None)
+    assert kept.old != kept.new
+    literal = normalize(sample("c", "error 0xf123", "error 0x0123"), None)
+    assert not literal.reasons and literal.old != literal.new
+
+
+def test_structured_equivalence_respects_types_and_does_not_promote_an_unproved_fix():
+    a = sample("a", {"w": 0, "b": 2}, {"b": 2, "w": 0})
+    b = sample("b", {"w": 0}, {"w": False})
+    _, log = review([Probe(Plan("f"), ["q"], {})] * 2, [a, b])
+    assert [c["probe"] for c in log.candidates] == ["b"]
+    claim = Claim("a", "Always show the total.", "fix", "f", "any", "total")
+    q = Probe(Plan("f", claim_id="a", check=Check("contains", "total")), ["total"], {})
+    chosen, log = review([q], [a], [claim])
+    assert not chosen and "独立成功对照" in log.candidates[0]["support"]
+
+
+@pytest.mark.parametrize(
+    "change", ["same", "json", "adapter", "entry", "check", "method", "env", "claim"]
+)
+def test_same_result_requires_an_independent_compatible_success(change):
+    claim = Claim("a", "Active records are valid.", "fix", "f", "record", "ok")
+    plan = Plan("f", claim_id="a", check=Check("equals", True))
+    q = Probe(plan, ["save", "active"], {})
+    control = Probe(plan, ["save", "valid"], {})
+    variants = {
+        "same": q,
+        "json": replace(control, args=["save", '{"active":true}']),
+        "adapter": replace(control, plan=replace(plan, adapter="public")),
+        "entry": replace(control, plan=replace(plan, entry="public:impl.py:save")),
+        "check": replace(control, plan=replace(plan, check=Check("contains", True))),
+        "method": replace(control, args=["discard", "active"]),
+        "env": replace(control, plan=replace(plan, env={"X": "other"})),
+        "claim": replace(control, plan=replace(plan, claim_id="b")),
+    }
+    rows = [sample("a", False, False), sample("b", False, True)]
+    claims = [claim, replace(claim, id="b")]
+    chosen, log = review([q, variants[change]], rows, claims)
+    assert not chosen and "独立成功对照" in log.candidates[0]["support"]
+    chosen, _ = review([q, control], rows, claims)
+    assert len(chosen) == 1 and chosen[0].finding.support.endswith("b")
+
+
+def test_a_business_exception_needs_its_own_successful_control():
+    claim = Claim("a", "All stores open.", "fix", "f", "stores", "open")
+    p = Plan("f", claim_id="a", check=Check("no_error"))
+    qs = [Probe(p, [x], {}) for x in ("north", "south")]
+    err = LookupError("missing")
+    rows = [sample("a", err, err), sample("b", err, True)]
+    assert not review(qs[:1], rows[:1], [claim])[0]
+    found, _ = review(qs, rows, [claim])
+    assert found[0].finding.kind == "not_fixed"
+
+
+def test_presentation_changes_are_last_and_limited_even_with_more_points():
+    claims = [Claim(t, "Keep the notice.", "unchanged", t, "any", "notice") for t in "ab"]
+    probes = [Probe(Plan(t, claim_id=t, observe="stdout"), ["page"], {}) for t in "ab"]
+    probes.append(Probe(Plan("z", adapter="scenario", origin="state:clear"), [{"op": "call"}], {}))
+    data = [
+        sample("a", "Count: 3", "Total: 3"),
+        sample("b", "│ mode │", "╔ mode ╗"),
+        sample("z", [1], [2]),
+    ]
+    found, log = review(probes, data, claims)
+    assert [c.finding.priority for c in found] == [3, 5]
+    assert [c.finding.presentation for c in found] == [False, True]
+    assert sum(row["status"] == "合并或排序未入选" for row in log.candidates) == 1
+    assert cards.as_dict(found[0])["probe"] == "z"

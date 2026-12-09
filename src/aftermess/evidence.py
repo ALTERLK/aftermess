@@ -8,6 +8,8 @@ from difflib import SequenceMatcher
 
 from .compare import _failed_entry, lost_text, passes
 from .normalize import value
+from .quality import channel, independent, presentation_only, weak_input
+from .quality import invalid_call as _invalid_call
 from .runner import outcome
 from .schema import Claim, Finding, Pair, Probe
 
@@ -20,14 +22,7 @@ class Review:
     finding: Finding | None
 
 
-def _key(item):
-    plan = item.probe.plan
-    channel = (
-        json.dumps([plan.entry, plan.env, plan.watch, plan.stubs], sort_keys=True)
-        if plan.watch
-        else None
-    )
-    return plan.target, plan.claim_id, plan.observe, repr(plan.check), channel
+MIN_PRIORITY = 3
 
 
 def _control(item):
@@ -37,7 +32,14 @@ def _control(item):
         return False
     old, new = item.pair.old[0], item.pair.new[0]
     adapter = item.probe.plan.adapter
-    return not passes(check, old, old, adapter) and passes(check, new, old, adapter)
+    return (
+        not item.finding
+        and not _invalid_call(old)
+        and not _invalid_call(new)
+        and not _failed_entry(value(new["stdout"]), adapter)
+        and not passes(check, old, old, adapter)
+        and passes(check, new, old, adapter)
+    )
 
 
 def _document_changed(probe):
@@ -48,22 +50,6 @@ def _document_changed(probe):
     for part in probe.mutation.parts():
         field = field[part]
     return isinstance(field, str) and len(field.splitlines()) > 1
-
-
-def _invalid_call(run):
-    """Do not give a binding error or an incomplete stub the weight of a tested outcome."""
-    msg = run["message"] or ""
-    if run["exception"] == "TypeError":
-        return bool(
-            re.search(
-                r"unexpected keyword argument|missing .*required .*argument|"
-                r"positional arguments? but .* (?:was|were) given|multiple values for argument",
-                msg,
-            )
-        )
-    return (run["exception"] == "AttributeError" and "SimpleNamespace" in msg) or (
-        run["exception"] == "ImportError" and msg == "Target unavailable in this revision"
-    )
 
 
 def _grounded(item):
@@ -81,18 +67,22 @@ def _fix(item, examples):
     adapter = q.plan.adapter
     if check and passes(check, new, old, adapter):
         return 0, "原本就满足检查，无法确认存在待修复的问题"
-    if _invalid_call(old) or _invalid_call(new):
-        return 0, "调用参数不匹配或模拟对象缺少属性"
+    if item.finding.needs_control and not examples:
+        return 0, "结果相同，缺少同一承诺下的独立成功对照"
     if q.mutation and _document_changed(q):
         return 0, "变体改写了多行内容，原检查未必适用"
-    if q.mutation and not any(other.probe.mutation for other in examples):
+    if (
+        q.mutation
+        and not item.finding.needs_control
+        and not any(other.probe.mutation for other in examples)
+    ):
         return 0, "同一检查没有通过的相邻变体"
     if q.plan.origin.startswith("forward:"):
         if not examples or old["exception"] or new["exception"]:
             return 0, "转发检查缺少同一入口和外部回复下的成功对照"
         if not value(new["stdout"]) or not value(old["stdout"]):
             return 0, "未在两个版本中都观察到下游方法调用"
-    if examples and not old["exception"] and not new["exception"]:
+    if examples and (not old["exception"] and not new["exception"] or check.op == "no_error"):
         return 5, "同一承诺和检查在另一输入上已修复 · " + examples[0].pair.name
     if q.plan.watch and not value(new["stdout"]) and not value(old["stdout"]):
         return 0, "未观察到指定方法被调用"
@@ -112,8 +102,6 @@ def _fix(item, examples):
     if old["exception"] or new["exception"]:
         if adapter not in {"direct", "public"}:
             return 0, "多步调用中断，无法确认检查描述的内容"
-        if check and check.op == "no_error" and old["exception"] == new["exception"]:
-            return 3, "直接调用仍抛出同类异常"
         return 0, "调用异常，无法确认检查描述的内容"
     if (
         check
@@ -123,14 +111,6 @@ def _fix(item, examples):
         and _grounded(item)
     ):
         return 3, "说明直接写明了检查的内容"
-    if q.plan.observe == "return" and outcome(old) == outcome(new) and not q.mutation:
-        if adapter in {"scenario", "sequence"}:
-            return 0, "缺少验证多步预期的对照"
-        if q.plan.origin.startswith("public:"):
-            return 0, "内部函数的返回值检查未在公共入口得到验证"
-        if check and check.op in {"contains", "not_contains", "equals"} and not _grounded(item):
-            return 0, "两版返回相同，缺少说明原文或相邻输入支持这项检查"
-        return 2, "直接调用的返回值未变化且不符合检查"
     return 0, "未证实检查与说明中的行为对应"
 
 
@@ -247,13 +227,9 @@ def _side(item, examined, losses, accepted):
         return 0, "同一入口已证实修复同类异常且返回完全相同的内容", ""
     if new["exception"] or old["exception"] or new["exit_code"] or old["exit_code"]:
         if source == "boundary" and not old["exception"]:
-            # Prefer the smallest nonempty counterexample to a degenerate empty input.
-            empty = any(v in ("", [], {}) for v in (*q.args, *q.kwargs.values()))
-            return 4 if empty else 5, "旧版接受同一参数，新版拒绝", plan.origin
+            return 5, "旧版接受同一参数，新版拒绝", plan.origin
         if plan.origin.startswith("replay:unchanged:"):
             return 5, "未改动的调用点产生新的异常行为", str(new["exception"])
-        if _invalid_call(old) or _invalid_call(new):
-            return 0, "未证实两版都能按这个方式调用", ""
         if plan.observe == "exception" and not plan.origin:
             return 0, "只有异常标记，没有既有调用点或输出佐证", ""
         if old["exception"] and new["exception"] and not plan.origin:
@@ -293,7 +269,7 @@ def assess(reviews: list[Review]):
         if item.claim:
             examined.update(_scope(item))
         if _control(item):
-            controls[_key(item)].append(item)
+            controls[channel(item.probe)].append(item)
             if (key := _accepted(item)) is not None and item.finding is None:
                 accepted.add(key)
         if item.finding and item.finding.kind == "side_effect":
@@ -303,10 +279,18 @@ def assess(reviews: list[Review]):
         f = item.finding
         if f is None:
             continue
+        probe, pair = item.probe, item.pair
+        if reason := weak_input(probe, pair.old[0], pair.new[0]):
+            yield replace(f, priority=0, support=reason)
+            continue
         if f.kind == "not_fixed":
-            rank, reason = _fix(item, controls[_key(item)])
+            examples = [
+                other for other in controls[channel(probe)] if independent(probe, other.probe)
+            ]
+            rank, reason = _fix(item, examples)
             group = (f.claim.id,)
         else:
             rank, reason, effect = _side(item, examined, losses, accepted)
             group = (effect,)
-        yield replace(f, priority=rank, support=reason, group=group)
+        presentation = bool(rank and not lost_text(probe, pair) and presentation_only(probe, pair))
+        yield replace(f, priority=rank, support=reason, group=group, presentation=presentation)

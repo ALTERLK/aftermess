@@ -199,6 +199,8 @@ class Finding:
     support: str = ""
     priority: int = 0
     group: tuple[str, ...] = ()
+    needs_control: bool = False
+    presentation: bool = False
 
 
 @dataclass(frozen=True)

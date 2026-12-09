@@ -189,8 +189,11 @@ def test_cached_regression_matches_fresh_run_and_rejects_incomplete_data(
     report = json.loads(capsys.readouterr().out)
     assert cli.main(args, **opts) == 0
     fresh = json.loads(capsys.readouterr().out)
-    assert fresh["totals"]["unlabelled"] == 1
-    assert fresh["cases"][0]["cards"][0]["kind"] == "side_effect"
+    assert fresh["totals"]["unlabelled"] == 0
+    assert not fresh["cases"][0]["cards"]
+    (candidate,) = fresh["cases"][0]["diagnostics"]["candidates"]
+    assert candidate["kind"] == "side_effect"
+    assert candidate["status"] == "低于出卡门槛"
     opts["provider"].assert_called()
     assert opts["provider"].call_count == 2
     cache = box.root / "observations.json"

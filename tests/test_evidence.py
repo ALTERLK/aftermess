@@ -62,7 +62,7 @@ def test_low_quality_checks_stay_visible_in_diagnostics():
 def test_unrelated_ordinary_inputs_can_yield_three_independent_cards():
     items = [Probe(Plan(t), ["input"], {}) for t in "abc"]
     cards = pipeline.review(
-        items, [result(t, "1", "2") for t in "abc"], {t: "m.py:" + t for t in "abc"}, [], ()
+        items, [result(t, "1", "null") for t in "abc"], {t: "m.py:" + t for t in "abc"}, [], ()
     )
     assert len(cards) == 3
 
@@ -81,9 +81,11 @@ def test_claim_coverage_is_specific_to_call_or_edit_not_the_whole_function():
         result("c", "failed", "unknown"),
     ]
     log = pipeline.Diagnostics()
-    (card,) = pipeline.review(items, rows, {"f": "m.py:reply"}, [claim], (), diagnostics=log)
-    assert card.finding.evidence.name == "c"
-    assert log.candidates[0]["status"] == "证据不足"
+    assert not pipeline.review(items, rows, {"f": "m.py:reply"}, [claim], (), diagnostics=log)
+    assert [(r["probe"], r["status"]) for r in log.candidates] == [
+        ("b", "证据不足"),
+        ("c", "低于出卡门槛"),
+    ]
 
 
 def test_two_failed_synthetic_calls_need_support_but_an_existing_call_is_evidence():
@@ -100,7 +102,9 @@ def test_two_failed_synthetic_calls_need_support_but_an_existing_call_is_evidenc
 def test_a_sequence_alone_does_not_establish_stream_semantics():
     probe = Probe(Plan("t", adapter="sequence"), [{"args": ["aa"]}, {"args": ["b"]}], {})
     data = result("a", '["aa", "b"]', '["a", "ab"]')
-    assert pipeline.review([probe], [data], {"t": "m.py:process"}, [], ())
+    plain = pipeline.Diagnostics()
+    assert not pipeline.review([probe], [data], {"t": "m.py:process"}, [], (), diagnostics=plain)
+    assert plain.candidates[0]["status"] == "低于出卡门槛" and not plain.normalization
     log = pipeline.Diagnostics()
     assert not pipeline.review([probe], [data], {"t": "m.py:Stream.feed"}, [], (), diagnostics=log)
     assert log.normalization[0]["reasons"] == ["流式分块边界"]
@@ -134,8 +138,12 @@ def test_method_observation_requires_a_call_and_can_verify_unchanged_values():
     item = Probe(plan, [{"json": {"delay": 1}}], {})
     missing = result("unreached", "[]", "[]")
     seen = result("observed", '[{"delay":5}]', '[{"delay":5}]')
-    cards = pipeline.review([item, item], [missing, seen], {"x": "api.py:save"}, [claim], ())
-    assert [c.finding.evidence.name for c in cards] == ["observed"]
+    log = pipeline.Diagnostics()
+    assert not pipeline.review(
+        [item, item], [missing, seen], {"x": "api.py:save"}, [claim], (), diagnostics=log
+    )
+    assert [c["probe"] for c in log.candidates] == ["unreached", "observed"]
+    assert all("独立成功对照" in c["support"] for c in log.candidates)
 
 
 def test_same_resolved_error_is_not_an_extra_effect_at_its_public_caller():
@@ -229,8 +237,10 @@ def test_forwarding_needs_a_matched_control_and_actual_calls_on_both_sides():
         watch={"class": "Printer", "method": "print", "parameters": ["pages"]},
     )
     probes = [
-        Probe(p, [], {})
-        for p in [plan, plan, plan, replace(plan, stubs={"external": [{"return": "x"}]})]
+        Probe(p, [{"method": "POST", "path": "/jobs", "json": {"pages": 4, "job": i}}], {})
+        for i, p in enumerate(
+            [plan, plan, plan, replace(plan, stubs={"external": [{"return": "x"}]})]
+        )
     ]
     missed = '[{"pages":2}]'
     log = pipeline.Diagnostics()
