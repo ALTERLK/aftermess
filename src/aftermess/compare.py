@@ -31,7 +31,8 @@ def _contains(actual, expected, text):
     return _equal(actual, expected)
 
 
-def _failed_entry(data, adapter):
+def failed_entry(data, adapter: str) -> bool:
+    """Identify failed public requests or commands encoded in a successful observation."""
     if adapter not in {"http", "cli", "scenario"}:
         return False
     rows = data if isinstance(data, list) else [data]
@@ -62,7 +63,7 @@ def passes(check: Check, run: Observation, old: Observation, adapter: str = "dir
     if outcome(run)[0] != "stdout":
         return False
     if check.op == "no_error":
-        return not _failed_entry(value(run["stdout"]), adapter)
+        return not failed_entry(value(run["stdout"]), adapter)
     text = run["stdout"]
     actual = value(text)
     if check.op == "equals":
@@ -70,6 +71,33 @@ def passes(check: Check, run: Observation, old: Observation, adapter: str = "dir
     if check.op in {"contains", "not_contains"}:
         return _contains(actual, check.value, text) == (check.op == "contains")
     raise ValueError(f"Unknown check: {check.op}")
+
+
+def check_available(probe: Probe, pair: Pair) -> bool:
+    """Masked data must not supply a success or a counterexample to a promise about it."""
+    paths = getattr(pair, "masked_paths", ())
+    check = probe.plan.check
+    if not paths or not check or check.op in {"unchanged", "no_error"}:
+        return True
+    for path in paths:
+        node = check.value
+        for key in path:
+            if (
+                isinstance(node, dict)
+                and key in node
+                or (isinstance(node, (list, tuple)) and isinstance(key, int) and key < len(node))
+            ):
+                node = node[key]
+            else:
+                break
+        else:
+            return False
+    old = pair.original.old[0]
+    for raw, cleaned in ((pair.original.old, pair.old), (pair.original.new, pair.new)):
+        passed = passes(check, cleaned[0], pair.old[0], probe.plan.adapter)
+        if any(passed != passes(check, r, old, probe.plan.adapter) for r in raw):
+            return False
+    return True
 
 
 def lost_text(probe: Probe, pair: Pair) -> str:

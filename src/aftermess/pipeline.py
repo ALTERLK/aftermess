@@ -247,7 +247,10 @@ def review(
     for probe, pair in zip(probes, pairs, strict=True):
         function = functions[probe.plan.target]
         entry = {"probe": pair.name, "function": function}
-        if not pair.stable or pair.observed in ("unstable", "timeout"):
+        if pair.observed == "timeout" or (
+            normalize is not normalization.normalize
+            and (not pair.stable or pair.observed == "unstable")
+        ):
             if not pair.stable or pair.observed == "unstable":
                 log.unstable.append({**entry, "reason": "不稳定", "old": pair.old, "new": pair.new})
             else:

@@ -5,8 +5,9 @@ import json
 import re
 from dataclasses import dataclass, replace
 
-from .runner import outcome
+from .runner import outcome, summarize
 from .schema import Claim, Observation, Pair
+from .stability import location, shared_mask
 
 
 @dataclass(frozen=True)
@@ -15,6 +16,7 @@ class NormalizedPair(Pair):
     original: Pair
     function: str = ""
     removed_fields: tuple[str, ...] = ()
+    masked_paths: tuple[tuple, ...] = ()
 
 
 def value(text: str):
@@ -55,7 +57,9 @@ def _clean_text(text, notes):
             notes.append("内存地址")
             return "<address>"
         if name == "temp" and not re.search(
-            r"(?:^|[\\/])(?:tmp|temp|T|tmp-tests)[\\/]$", text[: match.start()], re.I
+            r"(?:^|[\\/])(?:tmp|temp|T|tmp-tests|(?:old|new)-[a-z0-9_]{8})[\\/]$",
+            text[: match.start()],
+            re.I,
         ):
             return match[0]
         notes.append("临时路径")
@@ -268,6 +272,39 @@ def _render(data, original):
     return json.dumps(data, ensure_ascii=False) + end
 
 
+def _recover(pair, cleaned, notes):
+    """Preserve the raw pair. Only use a field mask for successful repeat runs."""
+    if (
+        len(pair.old) != 2
+        or len(pair.new) != 2
+        or pair.observed == "timeout"
+        or all(side[0] == side[1] for side in (pair.old, pair.new))
+        or any(run["timeout"] for run in pair.old + pair.new)
+        or any(
+            side[0] != side[1] and any(outcome(run)[0] != "stdout" for run in side)
+            for side in (cleaned.old, cleaned.new)
+        )
+        or any("Blocked by local offline run:" in run["stdout"] for run in pair.old + pair.new)
+    ):
+        return cleaned, ()
+    paths = ()
+    if any(s[0] != s[1] for s in (cleaned.old, cleaned.new)):
+        recovered = shared_mask(
+            *([value(r["stdout"]) for r in side] for side in (cleaned.old, cleaned.new))
+        )
+        if not recovered:
+            return cleaned, ()
+        a, b, paths = recovered
+        for side, data in ((cleaned.old, a), (cleaned.new, b)):
+            if side[0]["exception"] or side[0]["exit_code"]:
+                continue
+            text = _render(data, side[0]["stdout"])
+            for run in side:
+                run["stdout"] = text
+        notes.extend("屏蔽不稳定字段 " + location(path) for path in paths)
+    return replace(cleaned, **summarize(cleaned.old, cleaned.new)), paths
+
+
 def normalize(
     pair: Pair,
     claim: Claim | None,
@@ -281,6 +318,7 @@ def normalize(
     notes = []
     old, new = [_clean(r, notes) for r in pair.old], [_clean(r, notes) for r in pair.new]
     cleaned = replace(pair, old=old, new=new)
+    cleaned, masked = _recover(pair, cleaned, notes)
     skip = unavailable(cleaned, function or (claim.target if claim else ""))
     if skip:
         if reasons is not None:
@@ -310,7 +348,8 @@ def normalize(
         reasons.extend(unique)
     return NormalizedPair(
         **{
-            **vars(pair),
+            **vars(cleaned),
+            "masked_paths": masked,
             "old": old,
             "new": new,
             "reasons": unique,

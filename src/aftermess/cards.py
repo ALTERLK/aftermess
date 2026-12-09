@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict
 
-from .compare import _failed_entry
+from .compare import failed_entry
 from .normalize import value
 from .quality import call_name
 from .schema import Card, Context, Finding
@@ -47,7 +47,7 @@ def _priority(finding: Finding) -> tuple:
         not run["exception"]
         and not run["timeout"]
         and not run["exit_code"]
-        and not _failed_entry(value(run["stdout"]), q.plan.adapter)
+        and not failed_entry(value(run["stdout"]), q.plan.adapter)
         for run in (finding.evidence.old[0], finding.evidence.new[0])
     )
     inputs = [*q.args, *q.kwargs.values(), *q.plan.env.values()]
