@@ -216,10 +216,13 @@ def test_a_derived_variant_needs_its_own_evidence_of_a_repair():
     from aftermess.schema import Mutation
 
     c = Claim("k", "Handle absent collections.", "fix", "f", "items", "no crash")
-    seed = Plan("f", claim_id="k", args=["show"], check=Check("no_error"))
+    seed = Plan("f", claim_id="k", args=[None, "show"], check=Check("no_error"))
     err = TypeError("'NoneType' object is not iterable")
     rows = [sample("failed", err, err), sample("variation", None, None)]
-    probes = [Probe(seed, ["show"], {}), Probe(seed, ["SHOW"], {}, Mutation("args[0]", "upper"))]
+    probes = [
+        Probe(seed, [None, "show"], {}),
+        Probe(seed, [None, "SHOW"], {}, Mutation("args[1]", "upper")),
+    ]
     items, log = review(probes, rows, [c])
     assert not items and log.unevaluable[0]["probe"] == "failed"
     rows[1] = sample("variation", err, None)
@@ -280,3 +283,117 @@ def test_presentation_must_preserve_words(a, b, display):
 
     q = Probe(Plan("f", observe="stdout"), [], {})
     assert presentation_only(q, sample("words", a, b)) is display
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (["sample"], [{"label": "x"}]),
+        (["sample"], [None]),
+        ([{"id": "x"}], [{"key": "x"}]),
+        ([[{"id": None, "value": "x"}]], [[{"id": 1, "value": False}]]),
+        (['{"value":1}'], ["text"]),
+    ],
+)
+def test_wrong_argument_shape_does_not_establish_a_valid_call(left, right):
+    c = Claim("k", "Accept additional formats.", "fix", "f", "values", "no crash")
+    plan = Plan("f", claim_id="k", check=Check("no_error"))
+    err = AttributeError("'str' object has no attribute 'label'")
+    items, log = review(
+        [Probe(plan, x, {}) for x in (left, right)],
+        [sample("invalid", err, err), sample("valid", 1, 1)],
+        [c],
+    )
+    assert not items and [r["probe"] for r in log.unevaluable] == ["invalid"]
+
+
+def test_null_can_be_replaced_at_the_same_nested_position_only():
+    from aftermess.quality import type_compatible
+
+    plan = Plan("f")
+    item = Probe(plan, [], {"config": {"optional": [None, 2]}})
+    other = Probe(plan, [], {"config": {"optional": [{"name": "Alice"}, 3]}})
+    assert type_compatible(item, other)
+    assert not type_compatible(other, item)
+    assert not type_compatible(item, Probe(plan, [], {"config": {"other": [1, 2]}}))
+
+
+@pytest.mark.parametrize(
+    "quote,check,expected",
+    [
+        ("A missing value is allowed.", Check("no_error"), True),
+        ("Accept None as a missing list.", Check("equals", []), True),
+        ("Preserve the header.", Check("equals", []), False),
+    ],
+)
+def test_control_alone_does_not_link_a_type_error_to_a_promise(quote, check, expected):
+    c = Claim("k", quote, "fix", "f", "input", "read")
+    p = Plan("f", claim_id="k", check=check)
+    err = TypeError("'NoneType' object is not iterable")
+    items, log = review(
+        [Probe(p, [x], {}) for x in (None, ["a"])],
+        [sample("missing", err, err), sample("available", [], [])],
+        [c],
+    )
+    assert bool(items) is expected
+    assert not log.unevaluable
+    if expected:
+        assert cards.as_dict(items[0])["type_control"] == "available"
+    else:
+        entry = next(row for row in log.candidates if row["probe"] == "missing")
+        assert entry["priority"] < 3 and entry["status"] == "低于出卡门槛"
+
+
+@pytest.mark.parametrize(
+    "arg,other,failure",
+    [
+        ("first", "second", AttributeError("'str' object has no attribute 'items'")),
+        ([1], [2], AttributeError("'list' object has no attribute 'label'")),
+        (1, 2, TypeError("'int' object is not iterable")),
+        ({"x": 1}, {"x": 2}, AttributeError("'dict' object has no attribute 'title'")),
+        ("first", "second", AttributeError("'NoneType' object has no attribute 'items'")),
+    ],
+)
+def test_success_cannot_validate_an_invalid_type_or_an_unsupplied_null(arg, other, failure):
+    c = Claim("k", "Handle missing items.", "fix", "f", "items", "accept")
+    plan = Plan("f", claim_id="k", check=Check("no_error"))
+    items, log = review(
+        [Probe(plan, [x], {}) for x in (arg, other)],
+        [sample("a", failure, failure), sample("b", failure, "ok")],
+        [c],
+    )
+    assert not items and log.unevaluable[0]["reason"] == "无法评估：调用类型不匹配"
+    assert not log.candidates
+
+
+def test_null_attribute_error_under_a_no_error_promise_keeps_the_successful_control():
+    c = Claim("k", "Allow None in the source field.", "fix", "f", "source", "accept")
+    plan = Plan("f", claim_id="k", check=Check("no_error"))
+    failure = AttributeError("'NoneType' object has no attribute 'items'")
+    items, log = review(
+        [Probe(plan, [], {"source": x}) for x in (None, {"a": 1})],
+        [sample("a", failure, failure), sample("b", failure, "ok")],
+        [c],
+    )
+    assert not log.unevaluable
+    assert [(x.finding.kind, x.finding.evidence.name) for x in items] == [("not_fixed", "a")]
+    assert cards.as_dict(items[0])["type_control"] == "b"
+
+
+def test_input_shape_is_checked_outside_the_null_position():
+    c = Claim("k", "Accept None in an entry.", "fix", "f", "entry", "accept")
+    plan = Plan("f", claim_id="k", check=Check("no_error"))
+    e = AttributeError("'NoneType' object has no attribute 'items'")
+    items, log = review(
+        [Probe(plan, [None, 2], {}), Probe(plan, [{}, "two"], {})],
+        [sample("a", e, e), sample("b", 0, 1)],
+        [c],
+    )
+    assert not items and log.unevaluable[0]["probe"] == "a"
+
+
+def test_supplied_builtin_type_error_is_unusable_even_if_only_one_version_raises():
+    q = Probe(Plan("f", origin="boundary:n"), [5], {})
+    err = TypeError("'int' object is not a context manager")
+    items, log = review([q], [sample("a", 0, err)])
+    assert not items and log.unevaluable[0]["probe"] == "a"

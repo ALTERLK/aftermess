@@ -48,6 +48,8 @@ def weak_input(probe: Probe, old, new):
 
 def _shape(arg):
     """Distinguish literal text, serialized structures and structured arguments."""
+    if arg is None:
+        return None
     if isinstance(arg, str) and arg.lstrip().startswith(("{", "[")):
         try:
             return "json", _shape(json.loads(arg))
@@ -128,6 +130,48 @@ def channel(probe: Probe):
 def comparable(probe, other):
     """Comparisons of content also need the same argument representation."""
     return tuple(map(_shape, _inputs(probe))) == tuple(map(_shape, _inputs(other)))
+
+
+def supplied_types(probe: Probe) -> set[str]:
+    """Inspect actual payloads, excluding step metadata and absent receiver defaults."""
+
+    def arguments(call):
+        yield from call.get("args", [])
+        yield from call.get("kwargs", {}).values()
+
+    def types(v):
+        if isinstance(v, dict) and any(k.startswith("$") for k in v):
+            return
+        yield type(v).__name__
+        if isinstance(v, (dict, list)):
+            for child in v.values() if isinstance(v, dict) else v:
+                yield from types(child)
+
+    values = list(arguments(probe.plan.receiver or {}))
+    if probe.plan.adapter in {"scenario", "sequence", "http"}:
+        for step in probe.args:
+            if not isinstance(step, dict):
+                continue
+            values.extend(arguments(step))
+            request = step.get("request", step)
+            values.extend(request[k] for k in ("headers", "json", "body", "query") if k in request)
+    else:
+        values.extend(probe.args)
+        values.extend(probe.kwargs.values())
+    return {name for v in values for name in types(v)}
+
+
+def type_compatible(failed: Probe, other: Probe) -> bool:
+    """Only a null on the failing side can stand in for a different argument shape."""
+
+    def matches(a, b):
+        if a is None:
+            return True
+        if isinstance(a, tuple) and isinstance(b, tuple):
+            return len(a) == len(b) and all(matches(x, y) for x, y in zip(a, b, strict=True))
+        return a == b
+
+    return matches(tuple(map(_shape, _inputs(failed))), tuple(map(_shape, _inputs(other))))
 
 
 def independent(probe, other):
