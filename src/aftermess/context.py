@@ -325,6 +325,32 @@ def collect(repo: Path, old: str, new: str) -> Context:
     )
     unchanged = {f for f in previous.keys() & current.keys() if before[f] == after[f]}
     replays = replay.collect(targets, old, previous, current, unchanged)
+
+    def members(revision, trees):
+        result = {}
+        for name, d in revision.definitions.items():
+            module, _ = _module(d.file)
+            local = name.removeprefix(module + ".")
+            if "." in local:
+                result[d.file, local] = d
+        for file, tree in trees.items():
+            for cls in tree.body:
+                if (
+                    isinstance(cls, ast.ClassDef)
+                    and not cls.bases
+                    and any(
+                        ast.unparse(d).partition("(")[0].split(".")[-1] == "dataclass"
+                        for d in cls.decorator_list
+                    )
+                ):
+                    key = (file, cls.name + ".__init__")
+                    if key not in result:
+                        result[key] = Definition(
+                            file, cls.lineno, cls.name + "()", ast.unparse(cls)
+                        )
+        return result
+
+    first, second = members(left, previous), members(right, current)
     return Context(
         old,
         new,
@@ -341,4 +367,5 @@ def collect(repo: Path, old: str, new: str) -> Context:
             {k: v for k, v in current.items() if not _is_test(k)},
         ),
         actions=resources.actions({k: v for k, v in current.items() if not _is_test(k)}),
+        members={key: (first.get(key), second.get(key)) for key in first.keys() | second.keys()},
     )

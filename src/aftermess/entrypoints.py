@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from .schema import Entry, Plan
+from .signatures import accepts
 
 
 def _commands(tree):
@@ -466,52 +467,6 @@ def _forward(entry, target, plan):
     )
 
 
-def _accepts(annotation, value):
-    """Check automatic forwarding only. Explicit plans may exercise invalid inputs."""
-    if annotation is None or isinstance(value, dict) and any(k.startswith("$") for k in value):
-        return True
-    if isinstance(annotation, ast.Constant):
-        if isinstance(annotation.value, str):
-            try:
-                return _accepts(ast.parse(annotation.value, mode="eval").body, value)
-            except SyntaxError:
-                return False
-        return annotation.value == value
-    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
-        return _accepts(annotation.left, value) or _accepts(annotation.right, value)
-    base = annotation.value if isinstance(annotation, ast.Subscript) else annotation
-    name = getattr(base, "attr", getattr(base, "id", ""))
-    if isinstance(annotation, ast.Subscript):
-        items = getattr(annotation.slice, "elts", [annotation.slice])
-        if name == "Literal":
-            return any(
-                isinstance(a, ast.Constant) and type(a.value) is type(value) and a.value == value
-                for a in items
-            )
-        if name in {"Union", "Optional"}:
-            return (name == "Optional" and value is None) or any(_accepts(a, value) for a in items)
-        if name == "Annotated" and items:
-            return _accepts(items[0], value)
-    if name in {"Any", "object"}:
-        return True
-    accepted = {
-        "str": (str,),
-        "int": (int,),
-        "bool": (bool,),
-        "float": (int, float),
-        "list": (list,),
-        "List": (list,),
-        "Sequence": (str, list),
-        "dict": (dict,),
-        "Dict": (dict,),
-        "Mapping": (dict,),
-        "MutableMapping": (dict,),
-        "Iterable": (str, list, dict),
-        "NoneType": (type(None),),
-    }
-    return type(value) in accepted.get(name, ())
-
-
 def _compatible(side, plan):
     try:
         args = ast.parse(textwrap.dedent(side.source)).body[0].args
@@ -525,8 +480,8 @@ def _compatible(side, plan):
     return (
         (args.vararg or len(plan.args) <= len(pos))
         and (args.kwarg or set(plan.kwargs) <= named.keys())
-        and all(_accepts(a.annotation, v) for a, v in zip(pos, plan.args, strict=False))
-        and all(_accepts(named[k].annotation, v) for k, v in plan.kwargs.items() if k in named)
+        and all(accepts(a.annotation, v) for a, v in zip(pos, plan.args, strict=False))
+        and all(accepts(named[k].annotation, v) for k, v in plan.kwargs.items() if k in named)
         and not {a.arg for a in pos[: len(plan.args)]}.intersection(plan.kwargs)
         and all(a.arg in plan.kwargs for a in required[len(plan.args) :])
         and all(

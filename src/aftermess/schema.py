@@ -101,6 +101,9 @@ class Context:
     services: tuple[Service, ...] = ()
     variables: tuple[str, ...] = ()
     actions: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    members: dict[tuple[str, str], tuple[Definition | None, Definition | None]] = field(
+        default_factory=dict, repr=False
+    )
 
     @property
     def planning_targets(self) -> tuple[Target, ...]:
@@ -167,6 +170,7 @@ class Probe:
     args: list
     kwargs: dict
     mutation: Mutation | None = None
+    type_mismatch: bool = False
 
 
 class Observation(TypedDict):
