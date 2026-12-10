@@ -170,7 +170,7 @@ def test_presentation_changes_are_last_and_limited_even_with_more_points():
     probes = [Probe(Plan(t, claim_id=t, observe="stdout"), ["page"], {}) for t in "ab"]
     probes.append(Probe(Plan("z", adapter="scenario", origin="state:clear"), [{"op": "call"}], {}))
     data = [
-        sample("a", "Count: 3", "Total: 3"),
+        sample("a", "Count: 3", "COUNT:  3"),
         sample("b", "│ mode │", "╔ mode ╗"),
         sample("z", [1], [2]),
     ]
@@ -179,3 +179,104 @@ def test_presentation_changes_are_last_and_limited_even_with_more_points():
     assert [c.finding.presentation for c in found] == [False, True]
     assert sum(row["status"] == "合并或排序未入选" for row in log.candidates) == 1
     assert cards.as_dict(found[0])["probe"] == "z"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TypeError("'NoneType' object is not iterable"),
+        AttributeError("'NoneType' object has no attribute 'items'"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_repeated_type_failures_have_a_real_control_or_remain_unevaluable(error, reverse):
+    claim = Claim("a", "Accept None for the collection.", "fix", "f", "collection", "no crash")
+    plan = Plan("f", claim_id="a", check=Check("no_error"))
+    bad = Probe(plan, [None], {})
+    good = Probe(plan, [["apple"]], {})
+    failed = sample("failed", error, error)
+    success = sample("accepted", 1, 1)
+    probes, rows = [bad, good], [failed, success]
+    if reverse:
+        probes.reverse()
+        rows.reverse()
+    chosen, log = review(probes, rows, [claim])
+    assert len(chosen) == 1 and chosen[0].finding.kind == "not_fixed"
+    assert chosen[0].finding.evidence.name == "failed"
+    assert chosen[0].finding.support.endswith("accepted")
+    assert not log.unevaluable
+    for other in (bad, replace(good, plan=replace(plan, env={"MODE": "other"}))):
+        invalid, log = review([bad, other], [failed, success], [claim])
+        assert not invalid and len(log.unevaluable) == 1
+    invalid, log = review([bad], [failed], [claim])
+    assert not invalid and log.unevaluable[0]["reason"] == "无法评估：调用类型不匹配"
+
+
+def test_a_derived_variant_needs_its_own_evidence_of_a_repair():
+    from aftermess.schema import Mutation
+
+    c = Claim("k", "Handle absent collections.", "fix", "f", "items", "no crash")
+    seed = Plan("f", claim_id="k", args=["show"], check=Check("no_error"))
+    err = TypeError("'NoneType' object is not iterable")
+    rows = [sample("failed", err, err), sample("variation", None, None)]
+    probes = [Probe(seed, ["show"], {}), Probe(seed, ["SHOW"], {}, Mutation("args[0]", "upper"))]
+    items, log = review(probes, rows, [c])
+    assert not items and log.unevaluable[0]["probe"] == "failed"
+    rows[1] = sample("variation", err, None)
+    items, _ = review(probes, rows, [c])
+    assert [item.finding.evidence.name for item in items] == ["failed"]
+
+
+def test_no_control_can_make_a_call_binding_error_valid():
+    claim = Claim("a", "Accept short input.", "fix", "f", "inputs", "no crash")
+    plan = Plan("f", claim_id="a", check=Check("no_error"))
+    e = TypeError("too many positional arguments")
+    chosen, log = review(
+        [Probe(plan, [n], {}) for n in [1, 2]],
+        [sample("bad", e, e), sample("ok", False, True)],
+        [claim],
+    )
+    assert not chosen and log.unevaluable[0]["reason"] == "无法评估：调用签名不匹配"
+
+
+def test_a_control_that_failed_or_fluctuated_is_insufficient():
+    claim = Claim("a", "Empty entries run.", "fix", "f", "items", "no crash")
+    plan = Plan("f", claim_id="a", check=Check("no_error"))
+    exc = TypeError("'NoneType' object is not iterable")
+    failed = sample("failed", exc, exc)
+    unstable = sample("flaky", 0, 1)
+    unstable = replace(
+        unstable, new=[observation(1), observation(3)], stable=False, observed="unstable"
+    )
+    for row in (unstable, sample("exception", 1, RuntimeError("interrupted"))):
+        _, log = review([Probe(plan, [n], {}) for n in (None, 1)], [failed, row], [claim])
+        assert log.unevaluable[0]["probe"] == "failed"
+
+
+def test_fix_without_a_check_cannot_use_an_accidental_control():
+    from aftermess import evidence
+    from aftermess.schema import Finding
+
+    c = Claim("a", "Keep empty rows.", "fix", "f", "rows", "no crash")
+    probe = Probe(Plan("f", claim_id="a"), [], {})
+    pair = sample("a", None, LookupError("row"))
+    item = evidence.Review(probe, c, pair, Finding("not_fixed", probe, pair, c))
+    assert evidence._fix(item, [item])[0] == 0
+
+
+@pytest.mark.parametrize(
+    "a,b,display",
+    [
+        ("Saved 3 files", "Error: 3 files not saved", False),
+        ("Saved 3 files", "Saved 4 files", False),
+        ("Saved 3 files", "│ SAVED  3 files │", True),
+        ("Total -3", "Total 3", False),
+        ({"message": "Ready"}, {"message": "Failed"}, False),
+        ({"message": "Ready"}, {"message": "┌ READY ┐"}, True),
+    ],
+)
+def test_presentation_must_preserve_words(a, b, display):
+    from aftermess.quality import presentation_only
+
+    q = Probe(Plan("f", observe="stdout"), [], {})
+    assert presentation_only(q, sample("words", a, b)) is display
