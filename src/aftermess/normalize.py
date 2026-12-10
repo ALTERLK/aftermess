@@ -244,17 +244,31 @@ def _failure_reason(kind: str, message: str) -> str:
     return ""
 
 
+def _shared_failure(runs, type_control):
+    details = {error_details(r) for r in runs}
+    categories = {reason for reason, _ in details}
+    if len(categories) != 1:
+        return ""
+    reason = categories.pop()
+    if reason == "调用类型不匹配":
+        owners = {owner for _, owner in details}
+        if owners == {"NoneType"}:
+            return "" if type_control else reason
+        # Defer named built-in failures until the caller can check the supplied arguments.
+        if owners.isdisjoint({None, "SimpleNamespace"}):
+            return ""
+    return reason
+
+
 def unavailable(pair: Pair, function: str = "", *, type_control: str = "") -> str:
     """A failed observation cannot establish an old or new behavior."""
     if not pair.stable or pair.observed == "unstable":
         return "不稳定"
     if pair.old and pair.new and pair.observed != "timeout":
         runs = pair.old + pair.new
-        categories = {environment_error(r) for r in runs}
-        if categories == {"调用类型不匹配"} and (type_control or getattr(pair, "type_control", "")):
-            categories.clear()
-        if len(categories) == 1 and "" not in categories and not any(r["timeout"] for r in runs):
-            return "无法评估：" + categories.pop()
+        reason = _shared_failure(runs, type_control or getattr(pair, "type_control", ""))
+        if reason and not any(r["timeout"] for r in runs):
+            return "无法评估：" + reason
     for side, runs in (("旧版", pair.old), ("新版", pair.new)):
         if not runs:
             return side + "无结果"
