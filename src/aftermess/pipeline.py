@@ -1,6 +1,8 @@
 """Run a review from committed source and an explanation, without reading case labels."""
 
 import logging
+import subprocess
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -24,6 +26,7 @@ from . import normalize as normalization
 from .schema import Card, Claim, Context, Finding, Pair, Plan, Probe
 
 logger = logging.getLogger(__name__)
+EXCLUDED = ("无法评估", "超出范围")
 
 
 def _counts(issues):
@@ -48,9 +51,36 @@ class Diagnostics:
     unstable: list[dict] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)
     probe_sets: dict = field(default_factory=dict)
+    imports: list[dict] = field(default_factory=list)
+    version_queries: list[dict] = field(default_factory=list)
+    comparable_count: int = 0
+    status: str = ""
+    reason: str = ""
+
+    def outcome(self, selected: list[Card]) -> dict:
+        result = {"status": self.status or ("有卡" if selected else "已检查无卡")}
+        if self.reason:
+            result["reason"] = self.reason
+        return result
+
+    def finish(self, selected: list[Card], comparable: int) -> None:
+        self.comparable_count = comparable
+        if comparable:
+            self.status = "有卡" if selected else "已检查无卡"
+            return
+        reasons = Counter(
+            item["reason"].removeprefix("无法评估：")
+            for group in (self.unevaluable, self.unavailable, self.unstable)
+            for item in group
+        )
+        for item in self.issues:
+            if item["stage"] in ("signature", "render"):
+                reasons["签名无法绑定" if item["stage"] == "signature" else "探测未生成"] += 1
+        self.status = "无法评估"
+        self.reason = "、".join(f"{why} {n} 条" for why, n in reasons.items()) or "没有可比较的探测"
 
     def as_dict(self) -> dict:
-        data = {k: v for k, v in vars(self).items() if v}
+        data = {k: v for k, v in vars(self).items() if v and k not in ("status", "reason")}
         data.update(_counts(self.issues))
         if self.unevaluable:
             data["unevaluable_count"] = len(self.unevaluable)
@@ -68,12 +98,16 @@ class PlanReport:
     plans: list[dict]
     issues: list[dict] = field(default_factory=list)
     included: list[dict] = field(default_factory=list)
+    imports: list[dict] = field(default_factory=list)
+    status: str = ""
+    reason: str = ""
 
     def as_dict(self) -> dict:
         data = asdict(self)
         data.update(_counts(self.issues))
-        if not self.included:
-            del data["included"]
+        for key in ("included", "imports", "status", "reason"):
+            if not data[key]:
+                del data[key]
         return data
 
 
@@ -84,7 +118,7 @@ def _report(
     plans: list[Plan],
     probes: list[tuple[int, Probe]],
     pairs: list[Pair],
-    issues: list[dict],
+    log: Diagnostics,
     included: list[dict],
 ) -> PlanReport:
     targets = {t.id: t for t in ctx.targets}
@@ -109,7 +143,41 @@ def _report(
                 "result": asdict(pair),
             }
         )
-    return PlanReport(ctx.old, ctx.new, extracted, fields, rows, issues, included)
+    return PlanReport(
+        ctx.old,
+        ctx.new,
+        extracted,
+        fields,
+        rows,
+        log.issues,
+        included,
+        log.imports,
+        log.status,
+        log.reason,
+    )
+
+
+def _preflight(repo, ctx, log, python, worktrees_dir):
+    """Check every module before requesting even the first claim."""
+    if not ctx.targets:
+        if ctx.skipped:
+            log.status, log.reason = "无法评估", "无法解析 " + "、".join(ctx.skipped)
+        else:
+            log.status, log.reason = "超出范围", "没有可检查的 Python 函数改动"
+        return
+    try:
+        log.imports = runner.preflight(repo, ctx, python=python, worktrees_dir=worktrees_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log.status, log.reason = "无法评估", f"导入预检失败（{type(exc).__name__}）{exc}"
+        return
+    errors = []
+    for row in log.imports:
+        if not row["ok"]:
+            side = "旧版" if row["side"] == "old" else "新版"
+            errors.append(f"{side} {row['module']}（{row['reason']}）")
+    if errors:
+        log.status = "无法评估"
+        log.reason = "导入预检失败 " + "、".join(errors)
 
 
 def audit(
@@ -131,29 +199,22 @@ def audit(
 ) -> list[Card] | PlanReport:
     """Run both revisions, then return raw evidence or review the stable observations."""
     ctx = context.collect(repo, old, new)
+    log = diagnostics if diagnostics is not None else Diagnostics()
     for file in ctx.skipped:
         logger.warning("Skipped unparseable file %s", file)
+    _preflight(repo, ctx, log, python, worktrees_dir)
+    if log.status in EXCLUDED:
+        logger.warning("%s（%s）", log.status, log.reason)
+        if plan_only:
+            return _report(ctx, [], (), [], [], [], log, [])
+        return []
     included = recordings.select(include_plans, ctx.old, ctx.new, case_id)
     prior, known = recordings.previous(included, ctx.old, ctx.new, explanation)
     functions = {t.id: f"{(t.new or t.old).file}:{t.function}" for t in ctx.targets}
-    if not ctx.targets:
-        if plan_only:
-            return PlanReport(ctx.old, ctx.new, [], (), [], included=included)
-        return review(
-            [],
-            [],
-            {},
-            [],
-            (),
-            previous=prior,
-            normalize=normalize,
-            compare=compare,
-            diagnostics=diagnostics,
-        )
     extracted, fields = claims.extract_with_fields(
         explanation, ctx, provider=provider, cache_dir=cache_dir
     )
-    issues = diagnostics.issues if diagnostics is not None else []
+    issues = log.issues
     collect_issues = plan_only or diagnostics is not None
     promises = {c.id: c for c in extracted}
     plans = generate.plan(
@@ -249,7 +310,7 @@ def audit(
         if pair.name != path.name:
             raise ValueError("Probe and result order disagree")
     if plan_only:
-        return _report(ctx, extracted, fields, plans, probes, pairs, issues, included)
+        return _report(ctx, extracted, fields, plans, probes, pairs, log, included)
 
     return review(
         [p for _, p in probes],
@@ -260,7 +321,7 @@ def audit(
         previous=prior,
         normalize=normalize,
         compare=compare,
-        diagnostics=diagnostics,
+        diagnostics=log,
     )
 
 
@@ -293,6 +354,12 @@ def review(
     for probe, pair in zip(probes, pairs, strict=True):
         function = functions[probe.plan.target]
         entry = {"probe": pair.name, "function": function}
+        for side, runs in (("old", pair.old), ("new", pair.new)):
+            for trial, run in enumerate(runs, 1):
+                if commands := run.get("version_queries"):
+                    log.version_queries.append(
+                        {"probe": pair.name, "side": side, "trial": trial, "commands": commands}
+                    )
         if pair.observed == "timeout" or (
             normalize is not normalization.normalize
             and (not pair.stable or pair.observed == "unstable")
@@ -367,4 +434,5 @@ def review(
                 else "证据不足",
             }
         )
+    log.finish(selected, len(reviews))
     return selected

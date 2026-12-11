@@ -90,7 +90,10 @@ def _clean(run, notes):
         fixed = _lines(raw, notes)
         if repr(fixed) != repr(raw):
             text = _render(fixed, text) if not isinstance(raw, str) or raw != text else fixed
-    return {**run, "stdout": _clean_text(text, notes), "message": msg}
+    cleaned = {**run, "stdout": _clean_text(text, notes), "message": msg}
+    # The audit trail stays on the raw observations, outside behavior comparisons.
+    cleaned.pop("version_queries", None)
+    return cleaned
 
 
 def _remove_added(old, new, fields, removed, path=()):

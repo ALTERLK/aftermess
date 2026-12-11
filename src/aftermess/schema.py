@@ -5,7 +5,26 @@ import re
 from collections.abc import Collection, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from pathlib import PurePosixPath
+from typing import Literal, NotRequired, TypedDict
+
+
+@dataclass(frozen=True)
+class Module:
+    """Import identity in one checkout, including namespace packages."""
+
+    name: str
+    packaged: bool
+
+    @classmethod
+    def from_file(cls, file: str, packages: Collection[str]) -> "Module":
+        path = PurePosixPath(file)
+        parts = path.with_suffix("").parts
+        if len(parts) > 1 and parts[0] == "src" and "src" not in packages:
+            parts = parts[1:]
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        return cls(".".join(parts), any(p.as_posix() in packages for p in path.parents))
 
 
 @dataclass(frozen=True)
@@ -104,6 +123,12 @@ class Context:
     members: dict[tuple[str, str], tuple[Definition | None, Definition | None]] = field(
         default_factory=dict, repr=False
     )
+    modules: dict[str, dict[str, Module]] = field(default_factory=dict, repr=False)
+
+    def module(self, revision: str, file: str) -> Module:
+        if revision in self.modules:
+            return self.modules[revision][file]
+        return Module.from_file(file, ())
 
     @property
     def planning_targets(self) -> tuple[Target, ...]:
@@ -179,6 +204,7 @@ class Observation(TypedDict):
     message: str | None
     exit_code: int
     timeout: bool
+    version_queries: NotRequired[list[list[str]]]
 
 
 @dataclass(frozen=True)

@@ -123,6 +123,7 @@ def test_shared_environment_failure_not_a_failed_fix(kind, message, reason):
         [Probe(p, [], {})], [pair], {"t": "lib.py:f"}, [claim], (), diagnostics=log
     )
     assert not log.unstable and not log.unavailable
+    assert log.status == "无法评估" and reason in log.reason
     assert log.as_dict()["unevaluable_count"] == 1
     assert log.unevaluable[0]["reason"] == "无法评估：" + reason
     other = result("ValueError", "business rule")

@@ -8,7 +8,7 @@ from aftermess.schema import Finding, Pair
 
 
 def test_pipeline_routes_claims_and_only_reviews_usable_observations(
-    tmp_path, monkeypatch, offline, review_context
+    tmp_path, monkeypatch, offline, simulated_checkout
 ):
     quote = "Clean spaces."
     c = {
@@ -30,7 +30,6 @@ def test_pipeline_routes_claims_and_only_reviews_usable_observations(
         {"claims": [c], "announced_fields": ["debug"]},
         {"plans": [seed, counter, *[{"target": "t1", "args": [x]} for x in ("a", "b", "c")]]},
     )
-    monkeypatch.setattr(pipeline.context, "collect", lambda *a: review_context)
     scripts = []
     run = {"stdout": "same", "exception": None, "message": None, "timeout": False, "exit_code": 0}
 
@@ -115,7 +114,7 @@ def test_no_targets_requires_no_provider_or_execution(
 
 
 def test_plan_only_retains_claims_variants_and_unusable_pairs(
-    tmp_path, monkeypatch, offline, review_context
+    tmp_path, monkeypatch, offline, simulated_checkout
 ):
     claim = dict(id="k1", quote="Trim.", kind="fix", target="t1", scope="text", property="trim")
     seed = {
@@ -129,7 +128,6 @@ def test_plan_only_retains_claims_variants_and_unusable_pairs(
         {"claims": [claim, {**claim, "quote": "Missing."}], "announced_fields": ["new"]},
         {"plans": [seed, counter, *[{"target": "t1", "args": [x]} for x in ("b", "c")]]},
     )
-    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
     raw = dict(stdout="raw\r\n", exception=None, message=None, timeout=False, exit_code=0)
     timed = {**raw, "timeout": True}
     changed = {**raw, "stdout": "second\n"}
@@ -158,9 +156,8 @@ def test_plan_only_retains_claims_variants_and_unusable_pairs(
 
 
 def test_missing_observations_are_not_silently_treated_as_no_findings(
-    monkeypatch, offline, tmp_path, review_context
+    monkeypatch, offline, tmp_path, simulated_checkout
 ):
-    monkeypatch.setattr(pipeline.context, "collect", lambda *a: review_context)
     monkeypatch.setattr(
         pipeline.runner,
         "run_pair",
@@ -174,13 +171,12 @@ def test_missing_observations_are_not_silently_treated_as_no_findings(
 
 
 def test_plan_only_reports_rejected_data_without_executing_it(
-    tmp_path, monkeypatch, offline, review_context
+    tmp_path, monkeypatch, offline, simulated_checkout
 ):
     invalid = {"target": "t1", "mutations": [{"path": "receiver.foo", "op": "upper"}]}
     invalid_call = {"target": "t1", "adapter": "sequence", "args": [{"repeat": 33}]}
     valid = {"target": "t1", "args": ["hello"]}
     opts = offline({"claims": []}, {"plans": [invalid, invalid_call, valid]})
-    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
 
     def run(repo, before, after, scripts, **options):
         (script,) = scripts

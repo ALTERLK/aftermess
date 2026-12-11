@@ -135,3 +135,19 @@ def review_context():
     return Context(
         "old", "new", "unrelated patch", (Target("t1", "clean", before, after, (call,), (test,)),)
     )
+
+
+@pytest.fixture
+def simulated_checkout(monkeypatch, review_context):
+    """Unit tests with no Git repository substitute both checkout stages."""
+    from aftermess import pipeline
+
+    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
+    monkeypatch.setattr(
+        pipeline.runner,
+        "preflight",
+        lambda *args, **kwargs: [
+            {"side": side, "file": "src/example.py", "module": "example", "ok": True}
+            for side in ("old", "new")
+        ],
+    )

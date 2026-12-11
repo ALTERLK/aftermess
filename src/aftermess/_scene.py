@@ -119,7 +119,7 @@ def _scene(config, binding, loop, stack, load, client, command):
             if op == "read":
                 result = path.read_bytes().decode()
             elif op == "new":
-                info = config["classes"][step["class"]]
+                info = config["classes"][step["class"]][os.environ["AFTERMESS_REVISION"]]
                 result = load(info, {})(*args, **kwargs)
             elif op == "method":
                 attr = getattr(refs[step["on"]], step["method"])
@@ -134,7 +134,7 @@ def _scene(config, binding, loop, stack, load, client, command):
                         target = load(binding, {})
                     result = target(*args, **kwargs)
             elif op == "cli":
-                result = command(config["entries"][str(index)]["file"], args)
+                result = command(config["entries"][str(index)]["command"], args)
             elif op == "http":
                 entry = config["entries"][str(index)]
                 if entry["id"] not in clients:

@@ -23,6 +23,7 @@ def test_a_stable_but_failed_fix_gets_a_control_and_an_already_passing_one_does_
     ]
     log = pipeline.Diagnostics()
     (card,) = pipeline.review(probes, rows, {"x": "a.py:accept"}, [claim], (), diagnostics=log)
+    assert log.status == "有卡" and log.comparable_count == 3
     assert card.finding.evidence.name == "b" and card.finding.kind == "not_fixed"
     assert card.finding.support.endswith("a")
     assert [c["status"] for c in log.candidates] == ["出卡", "证据不足"]

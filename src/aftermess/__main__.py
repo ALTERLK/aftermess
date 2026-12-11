@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None, **options) -> int:
     batch = commands.add_parser("regression", parents=[common], help="Review c01 through c16")
     batch.add_argument("cases", nargs="?", type=Path, default=cases)
     batch.add_argument("--case", action="append", dest="ids", help="Select a case, repeatable")
+    batch.add_argument("--report", type=Path, help="Write a Markdown summary of case outcomes")
     batch.add_argument(
         "--from-plan",
         type=Path,
@@ -78,7 +79,7 @@ def _run(args, cases: Path, options: dict) -> dict:
         )
         if isinstance(selected, pipeline.PlanReport):
             return selected.as_dict()
-        result = {"cards": [cards.as_dict(c) for c in selected]}
+        result = {**log.outcome(selected), "cards": [cards.as_dict(c) for c in selected]}
         if log.as_dict():
             result["diagnostics"] = log.as_dict()
         return result
@@ -88,9 +89,13 @@ def _run(args, cases: Path, options: dict) -> dict:
         else:
             case = regression.evaluate(cases, case_ids=[str(args.case)], **options).cases[0]
         return case.as_dict()
-    return regression.evaluate(
-        args.cases, case_ids=args.ids, from_plan=args.from_plan, **options
-    ).as_dict()
+    if args.report and args.plan_only:
+        raise ValueError("--report requires a completed review, not --plan-only")
+    report = regression.evaluate(args.cases, case_ids=args.ids, from_plan=args.from_plan, **options)
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(report.markdown(), encoding="utf-8")
+    return report.as_dict()
 
 
 if __name__ == "__main__":

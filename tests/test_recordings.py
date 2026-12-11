@@ -70,14 +70,13 @@ def test_union_keeps_old_batch_and_rebinds_ids_without_merging_different_targets
 
 
 def test_imported_data_never_turns_into_an_executable_call(
-    tmp_path, monkeypatch, offline, review_context
+    tmp_path, monkeypatch, offline, simulated_checkout
 ):
     earlier = sample("retained")
     earlier["plans"][0]["adapter"] = "mock"
     history = tmp_path / "before.json"
     history.write_text(json.dumps(earlier), encoding="utf8")
     run = Mock(return_value=[pair(1), pair(2)])
-    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
     monkeypatch.setattr(pipeline.runner, "run_pair", run)
     opts = offline(
         {"claims": []}, {"plans": [{"target": "t1", "args": [a]} for a in ("new", "other")]}
@@ -92,13 +91,12 @@ def test_imported_data_never_turns_into_an_executable_call(
 
 
 def test_live_run_executes_only_new_calls_and_offline_run_verifies_reused_inputs(
-    monkeypatch, tmp_path, offline, review_context
+    monkeypatch, tmp_path, offline, simulated_checkout
 ):
     earlier = sample("a", target="old-target")
     path = tmp_path / "saved.json"
     path.write_text(json.dumps(earlier), encoding="utf8")
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [a]} for a in ("a", "b")]})
-    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
 
     def run(repo, old, new, paths, **kw):
         (one,) = paths

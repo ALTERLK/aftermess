@@ -82,7 +82,8 @@ uv sync --locked
 
 ### 检查最近一次提交
 
-只检查你信任的仓库。探测会执行仓库代码，缓存未命中时，改动说明、相关函数源码和调用示例会发送到你配置的接口。
+只检查你信任的仓库。预检和探测都会执行仓库代码。两版目标模块全部导入成功后，缓存未命中时才会把改动说明、相关函数源码和调用示例发送到你配置的接口。
+包内入口按模块运行。离线保护仅放行已确认的本机 `git version` 和 `git --version`，观测中的 `version_queries` 会记录每次放行。
 
 在当前 PowerShell 会话中设置三个环境变量。接口需支持 `/chat/completions` 和 JSON 响应。
 
@@ -100,10 +101,10 @@ $explanation = Read-Host '改动说明原文'
 
 ### 回归和离线复查
 
-完整回归需要本地的 `validation/cases/` 案例及对应仓库。回归先选卡，再读每个案例的 `verdict.yaml` 评分。案例和原始输出不随源码分发。
+完整回归需要本地的 `validation/cases/` 案例及对应仓库。回归先选卡，再读 `verdict.yaml` 评分。终端和可选报告逐例标明“有卡”“已检查无卡”“无法评估”或“超出范围”。后两类列出原因，不计入召回分母。
 
 ```powershell
-.\.venv\Scripts\python.exe -m aftermess regression
+.\.venv\Scripts\python.exe -m aftermess regression --report .local/REPORT.md
 ```
 
 只改比较或打分时，可以复用先前用 `regression --plan-only` 保存的完整报告。以下命令不读接口配置，不调用接口，也不执行被测代码。

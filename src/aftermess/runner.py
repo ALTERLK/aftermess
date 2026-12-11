@@ -9,12 +9,13 @@ import sys
 import time
 from collections.abc import Iterable
 from contextlib import ExitStack, contextmanager
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ._git import git, repository, resolve_commit
 from .environment import placeholders, system_env
-from .schema import Observation, Pair
+from .schema import Context, Observation, Pair
 
 TIMEOUT = 10
 UPGRADE = "# two-phase state transfer\n"
@@ -165,6 +166,16 @@ def run_once(
             XDG_CONFIG_HOME=folder,
         )
         error_file = temp / "error.json"
+        version_log = temp / "versions.txt"
+        git_path = shutil.which("git")
+        if git_path:
+            binary = Path(git_path).resolve()
+            if (
+                binary.name.lower() in ("git", "git.exe")
+                and not binary.is_relative_to(repo)
+                and not binary.is_relative_to(tree)
+            ):
+                env.update(AFTERMESS_GIT=str(binary), AFTERMESS_VERSION_LOG=str(version_log))
         output = temp / "stdout"
         timed_out = False
         with (
@@ -190,13 +201,18 @@ def run_once(
         exception = message = None
         if not timed_out and error_file.is_file():
             exception, message = json.loads(error_file.read_bytes())
-        return {
+        result: Observation = {
             "stdout": output.read_bytes().decode("utf-8", "replace"),
             "exception": exception,
             "message": message,
             "exit_code": proc.returncode,
             "timeout": timed_out,
         }
+        if version_log.is_file():
+            result["version_queries"] = [
+                ["git", flag] for flag in version_log.read_text(encoding="ascii").splitlines()
+            ]
+        return result
 
 
 def _remove_worktree(repo, tree):
@@ -302,18 +318,19 @@ def _upgrade(script, repo, trees, revisions, python, envs):
                         shared.rename(folder / "after-control")
                     control.rename(shared)
                 _clean(repo, trees[i], revisions[i])
-                out.append(
-                    run_once(
-                        script,
-                        trees[i],
-                        python,
-                        repo,
-                        revisions[i],
-                        envs[i],
-                        state=shared,
-                        phase="read",
-                    )
+                result = run_once(
+                    script,
+                    trees[i],
+                    python,
+                    repo,
+                    revisions[i],
+                    envs[i],
+                    state=shared,
+                    phase="read",
                 )
+                if queries := seed.get("version_queries"):
+                    result["version_queries"] = [*queries, *result.get("version_queries", [])]
+                out.append(result)
     return before, after
 
 
@@ -350,6 +367,75 @@ def summarize(old: list[Observation], new: list[Observation]) -> dict:
     }
 
 
+def harness(modules: Iterable[str]) -> str:
+    """Use the same self-contained import and offline guard in both stages."""
+    return "\n".join(
+        files("aftermess").joinpath(m + ".py").read_text(encoding="utf-8") for m in modules
+    )
+
+
+@contextmanager
+def _checkouts(repo, revisions, worktrees_dir):
+    if worktrees_dir is not None:
+        worktrees_dir = Path(worktrees_dir).resolve()
+        worktrees_dir.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        trees = []
+        for side, sha in zip(("old", "new"), revisions, strict=True):
+            folder = stack.enter_context(_run_directory(worktrees_dir, prefix=side + "-"))
+            tree = folder / repo.name
+            trees.append(tree)
+            git(repo, "worktree", "add", "--detach", str(tree), sha)
+            stack.callback(_remove_worktree, repo, tree)
+        yield trees, [placeholders(tree) for tree in trees]
+
+
+def _import_result(side, file, name, run):
+    row = {"side": side, "file": file, "module": name, "ok": False}
+    if queries := run.get("version_queries"):
+        row["version_queries"] = queries
+    if run["timeout"]:
+        row["reason"] = "导入超时"
+    elif run["exception"]:
+        row["reason"] = f"{run['exception']}: {run['message']}"
+    elif run["exit_code"] or run["stdout"].strip() != json.dumps([name, file]):
+        row["reason"] = f"未确认模块来源（退出码 {run['exit_code']}）"
+    else:
+        row.update(ok=True, origin=file)
+    return row
+
+
+def preflight(
+    repo: Path,
+    ctx: Context,
+    *,
+    python: str | Path | None = None,
+    worktrees_dir: Path | None = None,
+) -> list[dict]:
+    """Import each target and linked entry once per existing revision in a fresh process."""
+    targets = {d.file for t in ctx.targets for d in (t.old, t.new) if d}
+    targets.update(e.file for e in ctx.entries)
+    repo = repository(repo)
+    executable = select_python(repo, python)
+    python_info(executable)
+    revisions = (ctx.old, ctx.new)
+    code = harness(("_probe", "_external"))
+    rows = []
+    with _checkouts(repo, revisions, worktrees_dir) as (trees, envs):
+        for side, sha, tree, env in zip(("old", "new"), revisions, trees, envs, strict=True):
+            script = tree.parent / "import_check.py"
+            # A file introduced or removed in this change only exists on one side.
+            for file in sorted(targets & ctx.modules[sha].keys()):
+                name = ctx.module(sha, file).name
+                _clean(repo, tree, sha)
+                script.write_bytes(
+                    (code + f"\n_check_import({name!r}, {file!r}, _offline)\n").encode()
+                )
+                run = run_once(script, tree, executable, repo, sha, env)
+                rows.append(_import_result(side, file, name, run))
+    return rows
+
+
 def run_pair(
     repo: Path,
     old: str,
@@ -375,19 +461,8 @@ def run_pair(
     interpreter = python_info(executable)
     if not scripts:
         return []
-    if worktrees_dir is not None:
-        worktrees_dir = Path(worktrees_dir).resolve()
-        worktrees_dir.mkdir(parents=True, exist_ok=True)
     results = []
-    with ExitStack() as stack:
-        trees = []
-        for side, sha in zip(("old", "new"), revisions, strict=True):
-            folder = stack.enter_context(_run_directory(worktrees_dir, prefix=side + "-"))
-            tree = Path(folder) / repo.name
-            trees.append(tree)
-            git(repo, "worktree", "add", "--detach", str(tree), sha)
-            stack.callback(_remove_worktree, repo, tree)
-        envs = [placeholders(tree) for tree in trees]
+    with _checkouts(repo, revisions, worktrees_dir) as (trees, envs):
         for script in scripts:
             with script.open("rb") as stream:
                 upgrade = stream.readline(64).rstrip() == UPGRADE.rstrip().encode()

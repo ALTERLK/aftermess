@@ -1,6 +1,7 @@
 """In-process public entry clients for a single probe."""
 
 import asyncio
+import importlib.util
 import inspect
 import json
 import os
@@ -25,9 +26,10 @@ def _text(stream):
     return stream.read()
 
 
-def _command(file, argv):
+def _command(command, argv):
     root = Path(os.environ["PYTHONPATH"]).resolve()
-    path = (root / file).resolve()
+    path = (root / command["file"]).resolve()
+    name = command["modules"].get(os.environ["AFTERMESS_REVISION"])
     if not path.is_relative_to(root) or path.suffix != ".py":
         raise ImportError("Invalid command script")
     original, paths = sys.argv, sys.path[:]
@@ -35,9 +37,15 @@ def _command(file, argv):
     failure = {}
     with _capture(redirect_stdout) as out, _capture(redirect_stderr) as err:
         sys.argv = [str(path), *argv]
-        sys.path.insert(0, str(path.parent))
         try:
-            runpy.run_path(str(path), run_name="__main__")
+            if name:
+                spec = importlib.util.find_spec(name)
+                if not spec or not spec.origin or Path(spec.origin).resolve() != path:
+                    raise ImportError(f"Expected {name} in the selected revision")
+                runpy.run_module(name, run_name="__main__", alter_sys=True)
+            else:
+                sys.path.insert(0, str(path.parent))
+                runpy.run_path(str(path), run_name="__main__")
         except SystemExit as exc:
             if exc.code is not None and not isinstance(exc.code, int):
                 print(exc.code, file=sys.stderr)
@@ -187,7 +195,7 @@ class _Client:
 
 def _public(config, binding, loop, stack, load):
     if config["adapter"] == "cli":
-        return _command(config["entry_file"], config["calls"][0]["args"])
+        return _command(config["command"], config["calls"][0]["args"])
     app = load(binding, {})()
     if inspect.isawaitable(app):
         app = loop.run(app)

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from . import boundaries, entrypoints, replay, resources
 from ._git import git, repository, resolve_commit
-from .schema import CallSite, Context, Definition, Target
+from .schema import CallSite, Context, Definition, Module, Target
 
 
 def _files(repo: Path, revision: str) -> dict[str, str]:
@@ -48,10 +48,19 @@ def _is_test(file: str) -> bool:
     )
 
 
-def _module(file: str) -> tuple[str, str]:
-    parts = file.removeprefix("src/").removesuffix(".py").split("/")
-    package = ".".join(parts[:-1])
-    return (package if parts[-1] == "__init__" else ".".join(parts)), package
+def _packages(files: dict[str, str], trees: dict[str, ast.Module]) -> set[str]:
+    """A relative import also identifies a package without an initializer."""
+    # Even an initializer that cannot parse defines a package. Importing it
+    # during preflight must expose the error.
+    packages = {f.rsplit("/", 1)[0] for f in files if f.endswith("/__init__.py")}
+    for file, tree in trees.items():
+        path = PurePosixPath(file)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                for parent in path.parents[: node.level]:
+                    if parent.parts:
+                        packages.add(parent.as_posix())
+    return packages
 
 
 def _definition(
@@ -75,13 +84,16 @@ class _Index(ast.NodeVisitor):
         self.lines = source.splitlines(keepends=True)
         self.is_test = _is_test(file)
         self.file = file
-        self.module, self.package = _module(file)
+        self.tree = ast.parse(source, filename=file)
+
+    def index(self, module: str):
+        self.module = module
+        self.package = module if self.file.endswith("/__init__.py") else module.rpartition(".")[0]
         self.scope = self.module
         self.names: dict[str, str] = {}
         self.imports: dict[str, str] = {}
         self.definitions: dict[str, Definition] = {}
         self.calls: list[tuple[str, int, str]] = []
-        self.tree = ast.parse(source, filename=file)
         self.visit(self.tree)
 
     def _resolve(self, node: ast.expr) -> str:
@@ -161,9 +173,14 @@ class _Revision:
         self.definitions = {}
         self.aliases = {}
         self.sites = defaultdict(list)
+        self.modules = {index.file: (index.module, index.package) for index in indexes}
         for index in indexes:
             self.definitions.update(index.definitions)
             self.aliases.update(index.imports)
+        # A project may also use absolute imports from the source directory.
+        for module, _ in self.modules.values():
+            if module.startswith("src."):
+                self.aliases.setdefault(module[4:], module)
         for index in indexes:
             for name, line, expression in index.calls:
                 key = self.resolve(name)
@@ -191,14 +208,14 @@ def _match(left: _Revision, right: _Revision, deleted: set[str], added: set[str]
     old, new = left.definitions, right.definitions
     lost = defaultdict(list)
     found = defaultdict(list)
-    for keys, definitions, paths, groups in (
-        (old.keys() - new.keys(), old, deleted, lost),
-        (new.keys() - old.keys(), new, added, found),
+    for keys, revision, paths, groups in (
+        (old.keys() - new.keys(), left, deleted, lost),
+        (new.keys() - old.keys(), right, added, found),
     ):
         for key in keys:
-            definition = definitions[key]
+            definition = revision.definitions[key]
             if definition.file in paths:
-                module, package = _module(definition.file)
+                module, package = revision.modules[definition.file]
                 groups[package, key.removeprefix(module + "."), definition.signature].append(key)
     moves = {
         lost[k][0]: found[k][0]
@@ -286,6 +303,16 @@ def collect(repo: Path, old: str, new: str) -> Context:
     def snapshot(ref, files):
         return _Revision(ref, [indexes[f, sha] for f, sha in files.items() if f not in skipped])
 
+    trees = {
+        ref: {f: indexes[f, sha].tree for f, sha in files.items() if f not in skipped}
+        for ref, files in ((old, before), (new, after))
+    }
+    dirs = {old: _packages(before, trees[old]), new: _packages(after, trees[new])}
+    # Match the same definition across a change in package layout. Imports at run
+    # time still use each revision's own package names.
+    common = dirs[old] | dirs[new]
+    for index in indexes.values():
+        index.index(Module.from_file(index.file, common).name)
     left, right = snapshot(old, before), snapshot(new, after)
     targets = []
     for a, b in _match(left, right, before.keys() - after.keys(), after.keys() - before.keys()):
@@ -298,7 +325,7 @@ def collect(repo: Path, old: str, new: str) -> Context:
         ):
             continue
         definition = previous or current
-        module, _ = _module(definition.file)
+        module, _ = (left if previous else right).modules[definition.file]
         name = (a if previous else b).removeprefix(module + ".")
         sites = left.sites[a] + right.sites[b]
         targets.append(
@@ -313,8 +340,7 @@ def collect(repo: Path, old: str, new: str) -> Context:
         )
     changes = tuple(targets)
     targets, aliases = _pair(changes)
-    previous = {f: indexes[f, sha].tree for f, sha in before.items() if f not in skipped}
-    current = {f: indexes[f, sha].tree for f, sha in after.items() if f not in skipped}
+    previous, current = trees[old], trees[new]
     targets = [
         replace(t, constants=_constants(current[t.new.file], t.new)) if t.new else t
         for t in targets
@@ -326,14 +352,14 @@ def collect(repo: Path, old: str, new: str) -> Context:
     unchanged = {f for f in previous.keys() & current.keys() if before[f] == after[f]}
     replays = replay.collect(targets, old, previous, current, unchanged)
 
-    def members(revision, trees):
+    def members(revision, sources):
         result = {}
         for name, d in revision.definitions.items():
-            module, _ = _module(d.file)
+            module, _ = revision.modules[d.file]
             local = name.removeprefix(module + ".")
             if "." in local:
                 result[d.file, local] = d
-        for file, tree in trees.items():
+        for file, tree in sources.items():
             for cls in tree.body:
                 if (
                     isinstance(cls, ast.ClassDef)
@@ -368,4 +394,8 @@ def collect(repo: Path, old: str, new: str) -> Context:
         ),
         actions=resources.actions({k: v for k, v in current.items() if not _is_test(k)}),
         members={key: (first.get(key), second.get(key)) for key in first.keys() | second.keys()},
+        modules={
+            ref: {file: Module.from_file(file, dirs[ref]) for file in files}
+            for ref, files in ((old, before), (new, after))
+        },
     )
