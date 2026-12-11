@@ -67,7 +67,7 @@ def test_audit_metadata_is_recorded_even_if_it_differs_between_identical_runs():
     skipped = pipeline.Diagnostics()
     assert not pipeline.review([probe], [timeout], {"t": "a.py:read"}, [], (), diagnostics=skipped)
     assert skipped.version_queries == log.version_queries
-    assert skipped.status == "无法评估" and "超时" in skipped.reason
+    assert skipped.status == "未覆盖" and "超时" in skipped.reason
 
 
 def test_blocked_child_import_aborts_before_planning(box, offline):
