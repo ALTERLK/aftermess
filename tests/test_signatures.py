@@ -101,7 +101,9 @@ def test_annotation_mismatch_demotes_new_validation_error_but_not_valid_boundary
         for i in range(2)
     ]
     log = pipeline.Diagnostics()
-    cards = pipeline.review(probes, rows, {"t": "module.py:count"}, [], (), diagnostics=log)
+    cards = pipeline.review(
+        probes, rows, {"t": "module.py:count"}, [], (), diagnostics=log, include_side_effects=True
+    )
     assert [card.finding.probe.args for card in cards] == [[14]]
     assert log.candidates[0]["priority"] < 3 and "注解" in log.candidates[0]["support"]
 
@@ -202,7 +204,9 @@ def test_live_report_keeps_repaired_calls_and_counts_rejections(box, monkeypatch
     invalid = replace(valid, receiver={})
     monkeypatch.setattr(pipeline.claims, "extract_with_fields", lambda *a, **kw: ([], ()))
     monkeypatch.setattr(pipeline.generate, "plan", lambda *a, **kw: [invalid, valid])
-    result = pipeline.audit(box.repo, before, after, "delta", plan_only=True)
+    result = pipeline.audit(
+        box.repo, before, after, "delta", plan_only=True, include_side_effects=True
+    )
     data = json.loads(json.dumps(result.as_dict()))
     assert data["signature_rejected_count"] == data["signature_repaired_count"] == 1
     assert not data["plans"][0]["probes"]

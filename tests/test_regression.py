@@ -30,7 +30,7 @@ def test_evaluate_all_cases_without_label_leakage(tmp_path, monkeypatch):
     cases = [make_case(tmp_path, i) for i in range(1, 17)]
     audit = Mock(return_value=[])
     monkeypatch.setattr(regression.pipeline, "audit", audit)
-    report = regression.evaluate(tmp_path)
+    report = regression.evaluate(tmp_path, include_side_effects=True)
     results = report.as_dict()
     assert [c["id"] for c in results["cases"]] == [c.name for c in cases]
     assert all(not c["cards"] and c["score"]["missed"] == 1 for c in results["cases"])
@@ -40,7 +40,8 @@ def test_evaluate_all_cases_without_label_leakage(tmp_path, monkeypatch):
     assert audit.call_count == 16
     for c, call in zip(cases, audit.call_args_list, strict=True):
         assert call.args == (c / "local", "before", "after", "promise\r\nline two")
-        assert set(call.kwargs) == {"diagnostics"}
+        assert set(call.kwargs) == {"diagnostics", "include_side_effects"}
+        assert call.kwargs["include_side_effects"] is True
         assert not call.kwargs["diagnostics"].as_dict()
 
 
@@ -50,7 +51,8 @@ def test_score_hook_receives_only_labels_after_selection(tmp_path, monkeypatch):
     monkeypatch.setattr(regression.pipeline, "audit", audit)
     score = Mock(return_value=Score(0, 1, 0))
     monkeypatch.setattr(regression.judge, "score", score)
-    row = regression.evaluate(tmp_path, case_ids=["c05"]).as_dict()["cases"][0]
+    report = regression.evaluate(tmp_path, case_ids=[case.name], include_side_effects=True)
+    row = report.as_dict()["cases"][0]
     assert (row["score"]["matched"], row["score"]["missed"], row["score"]["unlabelled"]) == (
         0,
         1,
@@ -84,13 +86,16 @@ def test_exclusions_are_listed_and_never_enter_the_label_denominator(tmp_path, m
         [("无法评估", "导入失败 | 缺少依赖"), ("超出范围", "没有目标"), ("已检查无卡", "")]
     )
 
-    def audit(*args, diagnostics):
+    def audit(*args, diagnostics, include_side_effects):
+        assert include_side_effects
         diagnostics.status, diagnostics.reason = next(results)
         diagnostics.comparable_count = int(not diagnostics.reason)
         return []
 
     monkeypatch.setattr(pipeline, "audit", audit)
-    report = regression.evaluate(tmp_path, case_ids=[folder.name for folder in folders])
+    report = regression.evaluate(
+        tmp_path, case_ids=[folder.name for folder in folders], include_side_effects=True
+    )
     data = report.as_dict()
     assert [r["status"] for r in data["cases"]] == ["无法评估", "超出范围", "已检查无卡"]
     assert [r["id"] for r in data["excluded_cases"]] == [d.name for d in folders[:2]]
@@ -147,7 +152,7 @@ def test_no_function_change_is_outside_scope_but_failures_are_inconclusive(box, 
     options["provider"].assert_not_called()
     for stage, why in [("signature", "签名无法绑定"), ("render", "探测未生成")]:
         log = pipeline.Diagnostics(issues=[{"stage": stage}])
-        assert pipeline.review([], [], {}, [], (), diagnostics=log) == []
+        assert pipeline.review([], [], {}, [], (), diagnostics=log, include_side_effects=True) == []
         assert log.status == "未覆盖" and why in log.reason
 
 
@@ -200,7 +205,9 @@ def test_only_uniform_environment_failures_leave_the_recall_denominator(tmp_path
         )
     saved = tmp_path / "plans.json"
     saved.write_text(json.dumps({"cases": rows}), encoding="utf-8")
-    report = regression.evaluate(tmp_path, case_ids=[r["id"] for r in rows], from_plan=saved)
+    report = regression.evaluate(
+        tmp_path, case_ids=[r["id"] for r in rows], from_plan=saved, include_side_effects=True
+    )
     data = report.as_dict()
     text = report.markdown()
     for row, (_, status, reason) in zip(data["cases"], cases, strict=True):

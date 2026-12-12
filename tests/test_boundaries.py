@@ -22,7 +22,9 @@ class Packet:
     a = box.commit(text, "Original")
     b = box.commit(text.replace("max_length=4", "max_length=8"), "Longer payload")
     options = offline()
-    report = pipeline.audit(box.repo, a, b, "Accept longer text.", plan_only=True, **options)
+    report = pipeline.audit(
+        box.repo, a, b, "Accept longer text.", plan_only=True, include_side_effects=True, **options
+    )
     options["provider"].assert_not_called()
     assert [len(p["kwargs"]["payload"]) for p in report.plans] == [8, 9, 18]
     assert all(
@@ -74,7 +76,7 @@ def test_module_constant_edit_and_slice_match_unchanged_functions(box, offline):
     b = box.commit(before.replace("30", "12"), "After")
     ctx = context.collect(box.repo, a, b)
     opts = offline()
-    rows = generate.plan([], ctx, **opts)
+    rows = generate.plan([], ctx, include_side_effects=True, **opts)
     assert [len(p.args[0]) for p in rows] == [12, 13, 24]
     assert all(p.claim_id is None for p in rows)
     opts["provider"].assert_not_called()

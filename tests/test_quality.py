@@ -39,6 +39,7 @@ def review(probes, rows, claims=()):
         list(claims),
         (),
         diagnostics=log,
+        include_side_effects=True,
     )
     return chosen, log
 

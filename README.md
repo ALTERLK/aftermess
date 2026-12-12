@@ -1,10 +1,10 @@
 # Aftermess
 
-Aftermess checks an AI coding assistant’s explanation against what the code actually does.<br>
-It flags unreported side effects and bugs that persist after a claimed fix.<br>
-Even identical outputs can reveal a failed fix.
+Aftermess checks whether a claimed bug fix holds on nearby inputs.<br>
+It compares two Python revisions and looks for failures that persist.<br>
+You can also opt in to checks for unreported side effects.
 
-AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际发生的”不一致的地方，包括没提到的副作用和声称修好却仍能复现的问题。
+AI 编程助手说修好了一个问题，换个相近的输入还会复现吗？Aftermess 默认只检查这类修复承诺。加上 `--include-side-effects` 还可以查说明里没提到的副作用。
 
 ## 两版输出完全相同，为什么还要提醒？
 
@@ -17,9 +17,9 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
 给 Aftermess 一个仓库路径、改动前后的两个提交和改动说明原文。
 
 ```text
-从说明里提取承诺，找出声称修好的问题和应保持不变的行为
+从说明里找出具体的故障修复和错误处理变更
   ↓
-围绕承诺设计输入和相邻变体，再从现有调用和测试中选取日常输入
+根据修复前的触发条件、现有用法和改动中的判断，设计输入和相邻变体
   ↓
 将两版代码放在独立的 Git 工作树里，同一输入在每个版本上跑两次
   ↓
@@ -28,7 +28,7 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
 合并原因相同的发现，最多展示三张卡片
 ```
 
-每张卡片都给出可复现的输入和两版输出。涉及具体承诺时，卡片还会附上说明原句。
+每张修复卡都带有说明原句、可复现的输入和两版输出。两版结果相同时，还需要同一承诺下的独立成功对照。
 
 ## 可行性验证
 
@@ -40,7 +40,7 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
 
 ## 当前成绩
 
-回归集的召回率按找回的强卡占全部已知强卡的比例计算。严格精度只计命中强卡的提醒，宽口径精度也计入弱有效提醒，分母均为发出的卡片总数。
+以下历史结果包含副作用检查。回归集的召回率按找回的强卡占全部已知强卡的比例计算。严格精度只计命中强卡的提醒，宽口径精度也计入弱有效提醒，分母均为发出的卡片总数。
 
 | 阶段 | 样本 | 结果 |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
 
 2N 共发出 17 张卡片，逐张核对两版原始输出后判定。回归集的 12 张卡片中，**命中的 8 张强卡全部来自保留的旧探测**，另有 2 张弱有效。两组合计 4,782 条探测中，仅 1,937 条可比较（**40.5%**），546 条调用无法绑定到函数签名。
 
-h01–h07 的 2N 成绩来自看过答案后的开发集调参，不能作为泛化证据。**唯一一次冻结留出测试仍为 0 张有效卡**。泛化能力需要用新的留出集验证。
+h01–h07 的 2N 成绩来自看过答案后的开发集调参，不能作为泛化证据。两次冻结留出测试均为 0 张有效卡。收窄范围后的泛化能力仍需用新的留出集验证。
 
 首次留出测试暴露了五类问题。
 
@@ -97,11 +97,14 @@ $explanation = Read-Host '改动说明原文'
 .\.venv\Scripts\python.exe -m aftermess audit "$repo" 'HEAD~1' 'HEAD' "$explanation"
 ```
 
-要检查其他提交，把 `HEAD~1` 和 `HEAD` 分别换成改动前、改动后的提交号。
+要检查其他提交，把 `HEAD~1` 和 `HEAD` 分别换成改动前、改动后的提交号。`audit`、`case` 和 `regression` 都支持 `--include-side-effects`。打开后还会检查日常用法、新行为和明确声明保持不变的行为。
+
+默认模式下，只有新增功能、重构或不变声明的说明标为“超出范围”。修复承诺对应的函数在旧版不存在时，单独列入 `excluded_claims`。还有其他可审的修复时继续检查，否则整例标为“超出范围”。
 
 ### 回归和离线复查
 
-完整回归需要本地的 `validation/cases/` 案例及对应仓库。回归先选卡，再读 `verdict.yaml` 评分。有可比较探测时，结果为“有卡”或“已检查无卡”。旧版缺函数、签名不匹配、渲染失败、超时等导致零可比较探测时，标为“未覆盖”，强卡照计漏检。只有导入预检失败、源码无法解析，或所有已执行探测在两版均遇到同一类环境错误（导入失败、缺系统库或缺配置），才标为“无法评估”。“无法评估”和“超出范围”列明原因，不计入召回分母。
+完整回归需要本地的 `validation/cases/` 案例及对应仓库。回归先选卡，再读 `verdict.yaml` 评分。默认只计 `not_fixed` 标签，打开副作用检查时使用全部标签。
+有可比较探测时，结果为“有卡”或“已检查无卡”。范围内的修复因签名不匹配、渲染失败、超时等导致零可比较探测时，标为“未覆盖”，强卡照计漏检。只有导入预检失败、源码无法解析，或所有已执行探测在两版均遇到同一类环境错误（导入失败、缺系统库或缺配置），才标为“无法评估”。“无法评估”和“超出范围”列明原因，不计入召回分母。
 
 ```powershell
 .\.venv\Scripts\python.exe -m aftermess regression --report .local/REPORT.md
@@ -114,7 +117,8 @@ $plan = Read-Host '本地原始探测报告的路径'
 .\.venv\Scripts\python.exe -m aftermess regression --from-plan "$plan"
 ```
 
-同一对提交有多轮原始报告时，加 `--include-plan "$earlier"` 并指向较早的报告。可以重复传入，最早的一轮完整保留，后续轮次补充不同的调用和检查。
+同一对提交有多轮原始报告时，加 `--include-plan "$earlier"` 并指向较早的报告。可以重复传入，默认仅保留本轮修复原句和目标函数都匹配的历史探测，后续轮次补充不同的调用和检查。
+旧报告的 `fix` 还包括新增行为。要离线复查旧口径，请为 `--from-plan` 加上 `--include-side-effects`。要以新口径复用旧观测，请用 `--include-plan` 重新抽取修复承诺。
 `audit`、`case` 和 `regression` 都支持此参数。历史观测只作为数据读取，核验提交、原句、输入和重复运行记录后复用。探测编号中的 `prior1-` 表示第一份历史报告。
 
 `score.hits` 把强卡编号对应到实际探测，`misses` 和 `false_positives` 分别列出漏掉的强卡和未匹配的卡片。匹配会检查函数、输入形态和两版输出，同义输入可能需要人工复核。

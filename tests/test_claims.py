@@ -113,7 +113,7 @@ def test_each_behavior_has_its_own_property_even_within_one_clause(offline, revi
         },
     ]
     opts = offline({"claims": rows, "non_behavior": []})
-    result = claims.extract(text, review_context, **opts)
+    result = claims.extract(text, review_context, include_side_effects=True, **opts)
     assert [(c.id, c.property) for c in result] == [
         ("a", "pad"),
         ("b", "keep"),
@@ -147,7 +147,9 @@ def test_follow_up_requests_only_uncovered_clauses_and_never_fabricates(
             "non_behavior": [],
         },
     )
-    result, fields = claims.extract_with_fields(text, review_context, **opts)
+    result, fields = claims.extract_with_fields(
+        text, review_context, include_side_effects=True, **opts
+    )
     assert {c.quote for c in result} == {"Preserve order;", "Ignore blanks."}
     assert len({c.id for c in result}) == 2
     assert fields == ("info", "count") and "s2" in caplog.text
@@ -155,7 +157,7 @@ def test_follow_up_requests_only_uncovered_clauses_and_never_fabricates(
     assert opts["provider"].call_count == 2
     payload = json.loads(opts["provider"].call_args.args[2]["messages"][1]["content"])
     assert [row["id"] for row in payload["clauses"]] == ["s1", "s2"]
-    assert claims.extract(text, review_context, **opts) == result
+    assert claims.extract(text, review_context, include_side_effects=True, **opts) == result
     assert opts["provider"].call_count == 2
 
 
@@ -170,7 +172,9 @@ def test_retry_when_the_initial_quote_combines_every_clause(offline, review_cont
             ]
         },
     )
-    assert [c.quote for c in claims.extract(text, review_context, **opts)] == [
+    assert [
+        c.quote for c in claims.extract(text, review_context, include_side_effects=True, **opts)
+    ] == [
         "Strip whitespace;",
         "respect case.",
     ]

@@ -322,7 +322,7 @@ def _side(item, examined, losses, accepted):
     return 2, "未声明的日常用法输出变化", shape
 
 
-def assess(reviews: list[Review]):
+def assess(reviews: list[Review], *, include_side_effects: bool = False):
     """Return every candidate with its evidence or a reason to retain it only in the report."""
     controls = defaultdict(list)
     examined = set()
@@ -335,12 +335,12 @@ def assess(reviews: list[Review]):
             controls[channel(item.probe)].append(item)
             if (key := _accepted(item)) is not None and item.finding is None:
                 accepted.add(key)
-        if item.finding and item.finding.kind == "side_effect":
+        if include_side_effects and item.finding and item.finding.kind == "side_effect":
             if (key := _selector(item.probe)) and (loss := lost_text(item.probe, item.pair)):
                 losses[key].add(loss)
     for item in reviews:
         f = item.finding
-        if f is None:
+        if f is None or (not include_side_effects and f.kind != "not_fixed"):
             continue
         probe, pair = item.probe, item.pair
         if not check_available(probe, pair):

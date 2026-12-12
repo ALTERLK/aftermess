@@ -47,7 +47,7 @@ def display():
     b = box.commit(source.replace("return self.n", "return self.n*2"), "Scale output")
     ctx = context.collect(box.repo, a, b)
     opts = offline({"plans": [{"target": "t1", "kwargs": {"scale": k}} for k in (0, 1)]})
-    plans = generate.plan([], ctx, **opts)
+    plans = generate.plan([], ctx, include_side_effects=True, **opts)
     assert all(p.origin.startswith("replay:unchanged:client.py") for p in plans[:2])
     plan = plans[1]
     assert plan.receiver == {"args": [3], "kwargs": {"unit": "x"}}

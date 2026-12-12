@@ -17,6 +17,11 @@ def main(argv: list[str] | None = None, **options) -> int:
     common.add_argument("--python", help="Interpreter for both revisions")
     common.add_argument("--cache-dir", type=Path, default=model.DEFAULT_CACHE_DIR)
     common.add_argument(
+        "--include-side-effects",
+        action="store_true",
+        help="Also check ordinary usage and guarantees of unchanged behavior",
+    )
+    common.add_argument(
         "--plan-only",
         action="store_true",
         help="Run both revisions and report claims, inputs and raw observations without review",
@@ -49,6 +54,8 @@ def main(argv: list[str] | None = None, **options) -> int:
     args = parser.parse_args(argv)
     options.setdefault("python", args.python)
     options.setdefault("cache_dir", args.cache_dir)
+    if args.include_side_effects:
+        options["include_side_effects"] = True
     if args.include_plan:
         options["include_plans"] = tuple(args.include_plan)
     if args.plan_only:
