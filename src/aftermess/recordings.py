@@ -1,5 +1,6 @@
 """Read previous observations as data and bind them to the same two revisions."""
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
@@ -148,6 +149,11 @@ def identity(probe: Probe, function: str, claim: Claim | None):
     )
 
 
+def input_id(probe: Probe, function: str, claim: Claim) -> str:
+    """Identify the verified call and check independently of its output and batch position."""
+    return hashlib.sha256(identity(probe, function, claim).encode()).hexdigest()
+
+
 def index(batch: Batch):
     claims = {c.id: c for c in batch.claims}
     for probe, pair in zip(batch.probes, batch.pairs, strict=True):
@@ -167,20 +173,49 @@ def previous(rows: list[dict], old: str, new: str, explanation: str):
     return batches, keys
 
 
-def for_fixes(batch: Batch, fixes: list[Claim], functions: dict[str, str]) -> Batch:
-    """A historical 'fix' could be a new feature. Require a current anchor on the same target."""
-    anchors = {(c.quote, functions[c.target]) for c in fixes if c.target in functions}
-    claims = [
-        c
-        for c in batch.claims
-        if c.kind == "fix" and (c.quote, batch.functions.get(c.target)) in anchors
-    ]
+def available(batch: Batch, failures: list[dict]) -> Batch:
+    """Remove blocked definitions and entry points before indexing a prior run."""
+    if not failures:
+        return batch
+    blocked = {item["function"] for item in failures}
+    denied = {key for key, name in batch.functions.items() if name in blocked}
+    claims = [c for c in batch.claims if c.target not in denied]
     allowed = {c.id for c in claims}
-    selected = Batch([], [], batch.functions, claims, ())
+    selected = Batch([], [], batch.functions, claims, batch.fields)
     for probe, pair in zip(batch.probes, batch.pairs, strict=True):
-        if probe.plan.claim_id in allowed:
+        p = probe.plan
+        if p.target in denied or p.entry in blocked or (p.claim_id and p.claim_id not in allowed):
+            continue
+        selected.probes.append(probe)
+        selected.pairs.append(pair)
+    return selected
+
+
+def for_fixes(batch: Batch, fixes: list[Claim], functions: dict[str, str], links=()) -> Batch:
+    """Require an exact current anchor or a verified route for the specific call."""
+    anchors = {(c.quote, functions[c.target]) for c in fixes if c.target in functions}
+    ids = {c.id for c in fixes}
+    claims = {c.id: c for c in batch.claims if c.kind == "fix"}
+    selected = Batch([], [], batch.functions, [], ())
+    retained = set()
+    for probe, pair in zip(batch.probes, batch.pairs, strict=True):
+        p = probe.plan
+        claim = claims.get(p.claim_id)
+        if not claim:
+            continue
+        source = batch.functions.get(claim.target)
+        if (claim.quote, source) in anchors or any(
+            link["claim_id"] in ids
+            and link["quote"] == claim.quote
+            and link["source"] == source
+            and link["function"] == batch.functions[p.target]
+            and input_id(probe, batch.functions[p.target], claim) in link["inputs"]
+            for link in links
+        ):
+            retained.add(claim.id)
             selected.probes.append(probe)
             selected.pairs.append(pair)
+    selected.claims = [c for c in claims.values() if c.id in retained]
     return selected
 
 

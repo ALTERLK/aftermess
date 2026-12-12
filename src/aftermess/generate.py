@@ -211,7 +211,7 @@ def _local(ctx, plans, claims, include_side_effects):
         yield from mutate.containers(p)
 
 
-def _forwarded_to(ctx, source, field):
+def forwarded_to(ctx, source, field):
     """Follow unambiguous named arguments to a shared method, up to two calls."""
     seen = set()
     watch = None
@@ -301,7 +301,7 @@ def forwarding_variants(ctx, claims, plans):
                     or (p.target, field) in tested
                 ):
                     continue
-                watch = _forwarded_to(ctx, definition.source, field)
+                watch = forwarded_to(ctx, definition.source, field)
                 if not watch:
                     continue
                 for other, alt in samples[c.target]:
