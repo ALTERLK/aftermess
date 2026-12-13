@@ -19,6 +19,7 @@ from threading import Lock
 from time import monotonic
 
 from ._git import git, repository, resolve_commit
+from .console import printed_failure
 from .environment import placeholders, system_env
 from .schema import Context, Observation, Pair
 
@@ -201,9 +202,13 @@ def run_once(
             ):
                 env.update(AFTERMESS_GIT=str(binary), AFTERMESS_VERSION_LOG=str(version_log))
         output = temp / "stdout"
+        errors = temp / "stderr"
+        captured = temp / "captured"
+        env["AFTERMESS_CAPTURE"] = str(captured)
         timed_out = False
         with (
             output.open("wb") as stream,
+            errors.open("wb") as err,
             subprocess.Popen(
                 # Isolated startup also works before 3.11. LAUNCHER adds only the
                 # selected checkout after loading its own standard library modules.
@@ -212,7 +217,7 @@ def run_once(
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=stream,
-                stderr=subprocess.DEVNULL,
+                stderr=err,
                 start_new_session=os.name != "nt",
             ) as proc,
         ):
@@ -234,6 +239,12 @@ def run_once(
             "exit_code": proc.returncode,
             "timeout": timed_out,
         }
+        if not timed_out and not proc.returncode and captured.is_file():
+            for key, path in (("stderr", errors), ("captured_stdout", captured)):
+                if path.is_file() and not path.is_symlink():
+                    text = path.read_bytes().decode("utf-8", "replace")
+                    if printed_failure(text):
+                        result[key] = text
         if version_log.is_file():
             result["version_queries"] = [
                 ["git", flag] for flag in version_log.read_text(encoding="ascii").splitlines()

@@ -91,6 +91,9 @@ def _clean(run, notes):
         if repr(fixed) != repr(raw):
             text = _render(fixed, text) if not isinstance(raw, str) or raw != text else fixed
     cleaned = {**run, "stdout": _clean_text(text, notes), "message": msg}
+    for key in ("stderr", "captured_stdout"):
+        if key in run:
+            cleaned[key] = _clean_text(run[key], notes)
     # The audit trail stays on the raw observations, outside behavior comparisons.
     cleaned.pop("version_queries", None)
     return cleaned
@@ -272,10 +275,24 @@ def _shared_failure(runs, type_control):
     return reason
 
 
-def unavailable(pair: Pair, function: str = "", *, type_control: str = "") -> str:
+def timeout_side(pair: Pair) -> str:
+    """Return the missing side only when both trials timed out on exactly one revision."""
+    if len(pair.old) != 2 or len(pair.new) != 2 or not pair.stable:
+        return ""
+    if all(r["timeout"] for r in pair.old) and not any(r["timeout"] for r in pair.new):
+        return "old"
+    if all(r["timeout"] for r in pair.new) and not any(r["timeout"] for r in pair.old):
+        return "new"
+    return ""
+
+
+def unavailable(
+    pair: Pair, function: str = "", *, type_control: str = "", allow_partial: bool = False
+) -> str:
     """A failed observation cannot establish an old or new behavior."""
     if not pair.stable or pair.observed == "unstable":
         return "不稳定"
+    missing = timeout_side(pair) if allow_partial else ""
     if pair.old and pair.new and pair.observed != "timeout":
         runs = pair.old + pair.new
         reason = _shared_failure(runs, type_control or getattr(pair, "type_control", ""))
@@ -283,7 +300,9 @@ def unavailable(pair: Pair, function: str = "", *, type_control: str = "") -> st
             if reason == "导入失败" and function and _missing(pair.old[0], function):
                 return "旧版没有该函数"
             return "无法评估：" + reason
-    for side, runs in (("旧版", pair.old), ("新版", pair.new)):
+    for key, side, runs in (("old", "旧版", pair.old), ("new", "新版", pair.new)):
+        if key == missing:
+            continue
         if not runs:
             return side + "无结果"
         if any(run["timeout"] for run in runs):
@@ -296,9 +315,11 @@ def unavailable(pair: Pair, function: str = "", *, type_control: str = "") -> st
             for key in ("stdout", "message")
         ):
             return side + "无结果（离线保护）"
-    if pair.observed == "timeout":
+        if missing and (problem := environment_error(runs[0])):
+            return "无法评估：" + problem
+    if pair.observed == "timeout" and not missing:
         return "超时"
-    if _missing(pair.old[0], function):
+    if missing != "old" and _missing(pair.old[0], function):
         return "旧版没有该函数"
     return ""
 
@@ -363,12 +384,18 @@ def normalize(
     cleaned = replace(pair, old=old, new=new)
     cleaned, masked = _recover(pair, cleaned, notes)
     skip = unavailable(
-        cleaned, function or (claim.target if claim else ""), type_control=type_control
+        cleaned,
+        function or (claim.target if claim else ""),
+        type_control=type_control,
+        allow_partial=bool(claim and claim.kind == "fix"),
     )
     if skip:
         if reasons is not None:
             reasons.append(skip)
         return None
+
+    if side := timeout_side(cleaned):
+        notes.append("旧版超时，对照缺失" if side == "old" else "新版超时，仅检查旧版")
 
     removed_fields = set()
     if outcome(old[0])[0] == outcome(new[0])[0] == "stdout":

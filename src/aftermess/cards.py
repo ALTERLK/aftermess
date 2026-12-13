@@ -119,6 +119,8 @@ def as_dict(card: Card) -> dict:
     }
     if control := getattr(f.evidence, "type_control", ""):
         result["type_control"] = control
+    if f.evidence.old[0]["timeout"]:
+        result["missing_control"] = "旧版超时"
     raw = getattr(f.evidence, "original", None)
     if raw and result["normalization"]:
         result["raw"] = {"old": raw.old[0], "new": raw.new[0]}

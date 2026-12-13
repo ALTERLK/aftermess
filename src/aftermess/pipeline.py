@@ -50,6 +50,7 @@ class Diagnostics:
     unavailable: list[dict] = field(default_factory=list)
     unevaluable: list[dict] = field(default_factory=list)
     unstable: list[dict] = field(default_factory=list)
+    partial_checks: list[dict] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)
     probe_sets: dict = field(default_factory=dict)
     imports: list[dict] = field(default_factory=list)
@@ -491,7 +492,13 @@ def review(
                     log.version_queries.append(
                         {"probe": pair.name, "side": side, "trial": trial, "commands": commands}
                     )
-        if pair.observed == "timeout" or (
+        claim = promises.get(probe.plan.claim_id)
+        if probe.plan.claim_id and claim is None:
+            raise ValueError("Unknown claim for probe")
+        missing = normalization.timeout_side(pair)
+        check = probe.plan.check
+        partial = missing and claim and claim.kind == "fix" and check and check.op != "unchanged"
+        if (pair.observed == "timeout" and not partial) or (
             normalize is not normalization.normalize
             and (not pair.stable or pair.observed == "unstable")
         ):
@@ -500,9 +507,6 @@ def review(
             else:
                 log.unavailable.append({**entry, "reason": "超时"})
             continue
-        claim = promises.get(probe.plan.claim_id)
-        if probe.plan.claim_id and claim is None:
-            raise ValueError("Unknown claim for probe")
         reasons = []
         if normalize is normalization.normalize:
             if len(pair.old) != 2 or len(pair.new) != 2:
@@ -519,14 +523,22 @@ def review(
                 reasons=reasons,
                 type_control=type_controls.get(pair.name, ""),
             )
-            if normalized is not None and evidence.argument_mismatch(probe, normalized):
+            if (
+                normalized is not None
+                and not missing
+                and evidence.argument_mismatch(probe, normalized)
+            ):
                 normalized = None
                 reasons = ["无法评估：调用类型不匹配"]
         else:
             normalized = normalize(pair, claim, announced_fields=fields)
         if normalized is None:
             reason = reasons[0] if reasons else "无可比结果"
-            if reason.startswith("无法评估："):
+            if missing and reason.startswith("无法评估："):
+                # One setup failure and one timeout do not establish a shared
+                # environment error on both revisions.
+                log.unavailable.append({**entry, "reason": reason + "，另一版超时"})
+            elif reason.startswith("无法评估："):
                 log.unevaluable.append(
                     {**entry, "reason": reason, "old": pair.old, "new": pair.new}
                 )
@@ -539,6 +551,22 @@ def review(
             continue
         if reasons:
             log.normalization.append({**entry, "reasons": reasons})
+        if partial:
+            checked_side = "new" if missing == "old" else "old"
+            run = getattr(normalized, checked_side)[0]
+            log.partial_checks.append(
+                {
+                    **entry,
+                    "timeout": missing,
+                    "checked": checked_side,
+                    "check": asdict(check),
+                    "passed": comparison.passes(check, run, normalized.old[0], probe.plan.adapter),
+                    "output": getattr(pair, checked_side)[0],
+                }
+            )
+            if missing == "new":
+                log.unavailable.append({**entry, "reason": "新版超时，仅检查旧版"})
+                continue
         finding = compare(claim, probe, normalized)
         reviews.append(evidence.Review(probe, claim, normalized, finding))
     ranked = list(evidence.assess(reviews, include_side_effects=include_side_effects))

@@ -206,6 +206,8 @@ class Observation(TypedDict):
     exit_code: int
     timeout: bool
     version_queries: NotRequired[list[list[str]]]
+    captured_stdout: NotRequired[str]
+    stderr: NotRequired[str]
 
 
 @dataclass(frozen=True)
