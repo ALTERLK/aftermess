@@ -18,7 +18,13 @@ def restrict(ctx: Context, imports: list[dict], failures: list[dict]) -> Context
     for row in imports:
         if not row["ok"]:
             side = "旧版" if row["side"] == "old" else "新版"
-            errors[row["file"]].append(f"{side} {row['module']}（{row['reason']}）")
+            reason = row["reason"]
+            if "timeout_kind" in row:
+                elapsed = row["elapsed_seconds"]
+                reason += f"，模块用时 {elapsed:g} 秒"
+                if row["timeout_kind"] == "budget":
+                    reason += f"，整例预检已用 {row['preflight_seconds']:g} 秒，预算耗尽"
+            errors[row["file"]].append(f"{side} {row['module']}（{reason}）")
     if not errors:
         return ctx
 

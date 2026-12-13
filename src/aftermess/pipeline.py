@@ -205,7 +205,7 @@ def _report(
     )
 
 
-def _preflight(repo, ctx, log, python, worktrees_dir):
+def _preflight(repo, ctx, log, python, worktrees_dir, limits):
     """Check every module before requesting even the first claim."""
     if not ctx.targets:
         if ctx.skipped:
@@ -214,7 +214,9 @@ def _preflight(repo, ctx, log, python, worktrees_dir):
             log.status, log.reason = "超出范围", "没有可检查的 Python 函数改动"
         return ctx
     try:
-        log.imports = runner.preflight(repo, ctx, python=python, worktrees_dir=worktrees_dir)
+        log.imports = runner.preflight(
+            repo, ctx, python=python, worktrees_dir=worktrees_dir, limits=limits
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         log.status, log.reason = "无法评估", f"导入预检失败（{type(exc).__name__}）{exc}"
         return ctx
@@ -261,6 +263,7 @@ def audit(
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
+    import_limits: runner.ImportLimits = runner.DEFAULT_IMPORT_LIMITS,
     plan_only: bool = False,
     include_side_effects: bool = False,
     include_plans: tuple[Path, ...] = (),
@@ -272,7 +275,7 @@ def audit(
     log = diagnostics if diagnostics is not None else Diagnostics()
     for file in original.skipped:
         logger.warning("Skipped unparseable file %s", file)
-    ctx = _preflight(repo, original, log, python, worktrees_dir)
+    ctx = _preflight(repo, original, log, python, worktrees_dir, import_limits)
     extracted, routed, fields = [], [], ()
     if log.status not in EXCLUDED:
         # Map the complete explanation first, so a broken target's promise
