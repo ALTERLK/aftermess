@@ -13,6 +13,35 @@ def stage(box, file, body):
     box.git("add", "--", file)
 
 
+def test_dependency_files_excluded_from_diff_index_and_environment(box):
+    from aftermess.environment import placeholders
+
+    excluded = [
+        "build/blue/runtime.py",
+        "sub/Lib/site-packages/ext.py",
+        "sub/Dist-Packages/package.py",
+        "client/node_modules/setup.py",
+        "vendor/nested/other.py",
+        ".venv/pkg/invalid.py",
+    ]
+    body = 'import os\ndef get(): return os.getenv("IGNORED_OPTION")\n'
+    for path in excluded:
+        stage(box, path, body)
+    old = box.commit("def read(): return 1\n", "Start with dependencies")
+    stage(box, "build/blue/pyvenv.cfg", "home = sandbox\n")
+    stage(box, "build/blueprints/reader.py", body.replace("IGNORED", "PROJECT"))
+    for path in excluded:
+        stage(box, path, "invalid source!\n")
+    new = box.commit("def read(): return 2\n", "Change sources and dependencies")
+    result = collect(box.repo, old, new)
+    assert not result.skipped
+    assert {t.function for t in result.targets} == {"read", "get"}
+    assert not any(path in result.diff for path in excluded)
+    assert "blueprints/reader.py" in result.diff
+    assert set(result.variables) == set(placeholders(box.repo)) == {"PROJECT_OPTION"}
+    assert not any(path in result.modules[rev] for path in excluded for rev in (old, new))
+
+
 def test_collects_unchanged_callers_tests_and_constructor_usage(box):
     tools = "src/pkg/tools.py"
     original = (

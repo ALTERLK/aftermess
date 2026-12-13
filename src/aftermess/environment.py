@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-from ._git import git
+from ._git import git, project_sources
 
 PLACEHOLDER = "offline-placeholder"
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]{0,199}")
@@ -255,10 +255,9 @@ def reads(tree: ast.Module) -> dict[str, str]:
 def placeholders(root: Path) -> dict[str, str]:
     """Scan once per clean checkout. Skip symlinks, unreadable and non-Python sources."""
     result = {}
-    for raw in git(root, "ls-files", "-z", "--", "*.py").split(b"\0"):
-        if not raw:
-            continue
-        file = root / os.fsdecode(raw)
+    tracked = git(root, "ls-files", "-z").split(b"\0")
+    for path in sorted(project_sources(map(os.fsdecode, tracked))):
+        file = root / path
         try:
             if file.is_symlink() or not file.resolve().is_relative_to(root):
                 continue

@@ -2,7 +2,6 @@
 
 import ast
 from collections import defaultdict
-from pathlib import PurePosixPath
 
 from . import environment
 from .schema import Resource, Service
@@ -80,9 +79,6 @@ def _service_names(tree, local):
 
 def _classes(files):
     for file, tree in files.items():
-        path = PurePosixPath(file)
-        if not all(p.isidentifier() for p in path.with_suffix("").parts):
-            continue
         for node in tree.body:
             if not isinstance(node, ast.ClassDef) or node.name.startswith("_"):
                 continue

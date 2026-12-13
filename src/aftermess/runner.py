@@ -27,9 +27,10 @@ from pathlib import Path
 script, error_file, repo = sys.argv[1:]
 sys.argv = [script]
 # Editable installs can put the live checkout ahead of a revision or mask a deletion.
-live = {Path(repo), Path(repo) / "src"}
-sys.path[:] = [p for p in sys.path if Path(p).resolve() not in live]
-src = Path(os.environ["PYTHONPATH"]) / "src"
+root = Path(os.environ["PYTHONPATH"]).resolve()
+src = root / "src"
+live = {Path(repo), Path(repo) / "src", root, src}
+sys.path[:] = [str(root)] + [p for p in sys.path if p and Path(p).resolve() not in live]
 if src.is_dir():
     sys.path.insert(1, str(src))
 try:
@@ -86,10 +87,10 @@ def python_info(executable: Path) -> dict[str, str]:
         )
     try:
         path, version = json.loads(result.stdout)
-        if tuple(map(int, version.split(".")[:2])) < (3, 11):
+        if tuple(map(int, version.split(".")[:2])) < (3, 9):
             raise ValueError
     except (ValueError, TypeError, AttributeError) as exc:
-        raise ValueError(f"需要 Python 3.11+ 解释器 {executable}") from exc
+        raise ValueError(f"需要 Python 3.9+ 解释器 {executable}") from exc
     return {"python_executable": path, "python_version": version}
 
 
@@ -181,7 +182,9 @@ def run_once(
         with (
             output.open("wb") as stream,
             subprocess.Popen(
-                [python, "-B", "-P", "-u", "-c", LAUNCHER, script, error_file, repo],
+                # Isolated startup also works before 3.11. LAUNCHER adds only the
+                # selected checkout after loading its own standard library modules.
+                [python, "-I", "-B", "-X", "utf8", "-u", "-c", LAUNCHER, script, error_file, repo],
                 cwd=tree,
                 env=env,
                 stdin=subprocess.DEVNULL,
