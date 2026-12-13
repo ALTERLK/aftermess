@@ -54,7 +54,13 @@ def _key(p: Probe) -> str:
     )
 
 
-def _coverage(plans: list[Plan], claims: list[Claim], targets: set[str]) -> None:
+def _coverage(
+    plans: list[Plan],
+    claims: list[Claim],
+    targets: set[str],
+    *,
+    lost_variants: set[str] | None = None,
+) -> None:
     ordinary = defaultdict(set)
     seeds = {}
     counters = defaultdict(set)
@@ -79,6 +85,8 @@ def _coverage(plans: list[Plan], claims: list[Claim], targets: set[str]) -> None
     if missing:
         raise ValueError(f"Expected 2–3 ordinary inputs for {', '.join(missing)}")
     for c in claims:
+        if lost_variants and c.id in lost_variants and c.id not in seeds:
+            continue
         examples = counters[c.id]
         if c.id not in seeds or not 1 <= len(examples) <= 2 or examples & seeds[c.id]:
             raise ValueError(f"Expected a seed, variants and distinct counterexamples for {c.id}")
@@ -360,25 +368,26 @@ def _batch(
     )
     targets = {t.id for t in functions}
     ordinary = targets if include_side_effects else set()
-    if issues is None:
-        plans = parse_plans(data, claims=claims, targets=targets)
-        if not include_side_effects:
-            plans = [p for p in plans if p.claim_id]
-        _coverage(plans, claims, ordinary)
-        return plans
-
     plans = []
+    lost_variants = set()
     for raw in plan_rows(data, issues):
         try:
-            (item,) = parse_plans({"plans": [raw]}, claims=claims, targets=targets)
-            mutate.expand(item)
+            (item,) = parse_plans({"plans": [raw]}, claims=claims, targets=targets, issues=issues)
+            seed = mutate.expand(item, issues=issues)[0].plan
+            if seed.claim_id and item.mutations and not seed.mutations:
+                lost_variants.add(seed.claim_id)
         except ValueError as exc:
+            if issues is None:
+                raise
             issues.append({"stage": "plan", "error": str(exc), "plan": raw})
         else:
-            if include_side_effects or item.claim_id:
-                plans.append(item)
-    try:
-        _coverage(plans, claims, ordinary)
-    except ValueError as exc:
-        issues.append({"stage": "coverage", "error": str(exc), "targets": sorted(targets)})
+            if include_side_effects or seed.claim_id:
+                plans.append(seed)
+    if issues is None:
+        _coverage(plans, claims, ordinary, lost_variants=lost_variants)
+    else:
+        try:
+            _coverage(plans, claims, ordinary)
+        except ValueError as exc:
+            issues.append({"stage": "coverage", "error": str(exc), "targets": sorted(targets)})
     return plans

@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 
 from .schema import Entry, Plan
-from .signatures import accepts
+from .signatures import accepts, signature
 
 
 def _commands(tree):
@@ -297,8 +297,63 @@ def describe(entries, targets):
     ]
 
 
+def option_entry(ctx, plan):
+    """Recognize command arguments only for a verified zero-argument public callable."""
+    if (
+        plan.adapter not in {"direct", "public"}
+        or plan.kwargs
+        or (
+            plan.receiver
+            and (plan.receiver.keys() - {"args", "kwargs"} or any(plan.receiver.values()))
+        )
+        or not all(isinstance(a, str) for a in plan.args)
+        or not any(a.startswith("-") and len(a) > 1 for a in plan.args)
+    ):
+        return None
+    if plan.adapter == "public":
+        choices = [
+            e
+            for e in ctx.entries
+            if e.adapter == "public"
+            and plan.target in e.targets
+            and (plan.entry is None or e.id == plan.entry)
+        ]
+    else:
+        choices = [t for t in ctx.targets if t.id == plan.target and plan.entry is None]
+    if len(choices) != 1:
+        return None
+    target = choices[0]
+    if any(part.startswith("_") for part in target.function.split(".")):
+        return None
+    if not target.old or not target.new or target.old.file != target.new.file:
+        return None
+    for side in (target.old, target.new):
+        sig = signature(side, "." in target.function)
+        if sig is None or sig.parameters:
+            return None
+    return next(
+        (
+            e
+            for e in ctx.entries
+            if e.adapter == "cli" and e.file == target.new.file and plan.target in e.targets
+        ),
+        None,
+    )
+
+
 def route(ctx, plan: Plan, issues):
-    """Use a shared entry when a newly introduced helper has no old definition."""
+    """Route command options and new helpers to verified shared entries."""
+    if command := option_entry(ctx, plan):
+        if issues is not None:
+            issues.append(
+                dict(
+                    stage="routing",
+                    target=plan.target,
+                    entry=command.id,
+                    reason="Command options on a parameterless callable",
+                )
+            )
+        return replace(plan, adapter="cli", entry=command.id, receiver=None)
     t = next((t for t in ctx.targets if t.id == plan.target), None)
     if not t or t.old or plan.entry or plan.adapter in {"cli", "http", "public"}:
         return plan

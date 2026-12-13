@@ -62,10 +62,7 @@ def test_escape_adds_one_level_and_nest_accepts_objects():
 @pytest.mark.parametrize(
     "path,operation",
     [
-        ("args[3]", "upper"),
-        ("args[0].missing", "nest"),
-        ("args[1][0]", "nest"),
-        ("kwargs.missing", "lower"),
+        ("args[-1]", "upper"),
         ("args[1]", "space"),
         ("args[0]", "invent"),
     ],
@@ -73,6 +70,18 @@ def test_escape_adds_one_level_and_nest_accepts_objects():
 def test_invalid_mutations_are_explicit(path, operation):
     with pytest.raises(ValueError):
         expand(Plan(target="t1", args=["text", 42], mutations=(Mutation(path, operation),)))
+
+
+@pytest.mark.parametrize("path", ["args[3]", "args[0].missing", "args[1][0]", "kwargs.missing"])
+def test_missing_slot_drops_only_that_variant(path):
+    good = Mutation("args[0]", "upper")
+    plan = Plan(target="t1", args=["text", 42], mutations=(Mutation(path, "nest"), good))
+    issues = []
+    seed, variant = expand(plan, issues=issues)
+    assert seed.args == plan.args and variant.args == ["TEXT", 42]
+    assert seed.plan.mutations == variant.plan.mutations == (good,)
+    assert len(issues) == 1 and issues[0]["path"] == path
+    assert len(plan.mutations) == 2
 
 
 def test_sequence_changes_matching_slots_including_repeats_and_later_steps():
@@ -128,8 +137,8 @@ def test_sequence_of_multiline_values_keeps_each_argument_tail():
     ]
 
 
-@pytest.mark.parametrize("path", ["args[0].repeat", "args[0].args", "args[1].kwargs.x"])
-def test_sequence_mutation_cannot_edit_control_data_or_missing_seed(path):
+@pytest.mark.parametrize("path", ["args[0].repeat", "args[0].args"])
+def test_sequence_mutation_cannot_edit_control_data(path):
     with pytest.raises(ValueError):
         expand(
             Plan(
@@ -139,6 +148,17 @@ def test_sequence_mutation_cannot_edit_control_data_or_missing_seed(path):
                 mutations=(Mutation(path, "nest"),),
             )
         )
+
+
+def test_missing_sequence_step_preserves_the_original_calls():
+    steps = [{"args": ["hi"], "repeat": 2}]
+    missing = Mutation("args[1].kwargs.x", "nest")
+    issues = []
+    (seed,) = expand(
+        Plan("t1", adapter="sequence", args=steps, mutations=(missing,)), issues=issues
+    )
+    assert seed.args == steps and seed.mutation is None and not seed.plan.mutations
+    assert issues[0]["path"] == missing.path
 
 
 def test_unannotated_sequences_also_get_whole_scenario_variants():

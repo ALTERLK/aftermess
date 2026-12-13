@@ -10,6 +10,16 @@ from .schema import Claim, Context, parse_announced_fields, parse_claims
 
 logger = logging.getLogger(__name__)
 
+# These cues ask for a second reading. They never establish a claim on their own.
+_REPAIR_CUE = re.compile(
+    r"\b(?:fix(?:es|ed|ing)?|(?:repair|prevent|avoid|address)(?:s|es|ed|ing)?|"
+    r"(?:resolv|eliminat|mitigat)(?:e|es|ed|ing)|guard(?:s|ed|ing)? against|no longer|"
+    r"bug(?:s|fix)?|(?:\w*error|failure|exception|crash|timeout|deadlock)s?|"
+    r"(?:evit|preven|correg|corrig|resolv|elimin)\w*)\b|"
+    r"修复|修正|纠正|解决|避免|防止|消除|不再|异常|报错|崩溃|故障|超时",
+    re.I,
+)
+
 # Respect soft wraps, identifiers, decimal points and inline literals. Never
 # rewrite a fragment: its offsets address the original explanation, including CRLF.
 _SPLIT = re.compile(
@@ -146,18 +156,29 @@ def extract_with_fields(
     ids = set()
     fields = {}
     seen = set()
-    for attempt in range(2):
-        raw = model.request_json(
-            model.prompt("claims" if include_side_effects else "fixes"),
-            {
-                "explanation": text,
-                "targets": targets,
-                "clauses": list(anchors.values()),
-                **({"retry_uncovered": True} if attempt else {}),
-            },
-            provider=provider,
-            cache_dir=cache_dir,
-        )
+    prompt = model.prompt("claims" if include_side_effects else "fixes")
+    recheck = set()
+    # A clause may first be unaccounted for, then explicitly skipped on follow-up.
+    # Each kind of follow-up is allowed at most once per clause.
+    for attempt in range(3):
+        task = prompt + model.prompt("recheck_fixes") if recheck else prompt
+        try:
+            raw = model.request_json(
+                task,
+                {
+                    "explanation": text,
+                    "targets": targets,
+                    "clauses": list(anchors.values()),
+                    **({"retry_uncovered": True} if attempt else {}),
+                },
+                provider=provider,
+                cache_dir=cache_dir,
+            )
+        except model.CacheMiss:
+            if not recheck or not result or issues is None:
+                raise
+            issues.append(dict(stage="cache", request="extraction", clauses=sorted(anchors)))
+            return result, tuple(fields)
         current, added, pending = _read(raw, text, anchors, target_ids)
         fields.update(dict.fromkeys(added))
         for c in current:
@@ -173,11 +194,31 @@ def extract_with_fields(
                 key = "r" + key
             result.append(replace(c, id=key, target=target))
             ids.add(key)
-        if not pending:
+        if not raw["claims"]:
+            pending -= recheck
+        retry = set()
+        if not include_side_effects:
+            retry = {
+                key
+                for key in raw.get("non_behavior") or ()
+                if key in anchors
+                and key not in recheck
+                and _REPAIR_CUE.search(anchors[key]["text"])
+                and not any(c.kind == "fix" and c.quote in anchors[key]["text"] for c in current)
+            }
+        if retry and issues is not None:
+            issues.append(dict(stage="recheck", clauses=sorted(retry)))
+        if attempt and pending:
+            logger.warning("Unaccounted clauses after follow-up: %s", ", ".join(sorted(pending)))
+            if retry and issues is not None:
+                issues.append(
+                    dict(stage="extraction", error="说明分句未核对完", clauses=sorted(pending))
+                )
+        remaining = retry if attempt else pending | retry
+        if not remaining:
             break
-        anchors = {i: v for i, v in anchors.items() if i in pending}
-        if attempt:
-            logger.warning("Unaccounted clauses after follow-up: %s", ", ".join(anchors))
+        anchors = {i: v for i, v in anchors.items() if i in remaining}
+        recheck = retry
     if not include_side_effects and issues is not None:
         if pending:
             issues.append(

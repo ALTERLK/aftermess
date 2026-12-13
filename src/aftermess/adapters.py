@@ -8,7 +8,7 @@ import textwrap
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from . import scenarios, signatures
+from . import entrypoints, scenarios, signatures
 from .runner import UPGRADE, harness
 from .schema import Context, Definition, Probe, Target, _validate_json
 
@@ -186,6 +186,12 @@ def render(probe: Probe, ctx: Context) -> str:
 
 def prepare(probe: Probe, ctx: Context) -> tuple[Probe, str]:
     """Return the actual input and script after checking both revisions."""
+    if command := entrypoints.option_entry(
+        ctx, replace(probe.plan, args=probe.args, kwargs=probe.kwargs)
+    ):
+        probe = replace(
+            probe, plan=replace(probe.plan, adapter="cli", entry=command.id, receiver=None)
+        )
     return _render(probe, ctx, preflight=True)
 
 

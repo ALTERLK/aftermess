@@ -85,9 +85,12 @@ def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelope
     invalid = {**SEED, "mutations": [{"path": "args[1]", "op": "upper"}]}
     opts = offline({"plans": [invalid, *DAILY]})
     plans = generate.plan([FIX], review_context, issues=issues, include_side_effects=True, **opts)
-    assert len(plans) == 2
-    assert [x["stage"] for x in issues] == ["plan", "coverage"]
-    assert issues[0]["plan"] == invalid and "k1" in issues[1]["error"]
+    assert len(plans) == 3
+    seed = next(p for p in plans if p.claim_id == "k1")
+    assert seed.args == invalid["args"] and not seed.mutations
+    assert [x["stage"] for x in issues] == ["mutation", "coverage"]
+    assert issues[0]["path"] == "args[1]" and "k1" in issues[1]["error"]
+    assert generate.plan([FIX], review_context, include_side_effects=True, **opts) == plans
     with pytest.raises(ValueError, match="plans list"):
         generate.plan(
             [], review_context, issues=[], include_side_effects=True, **offline({"plans": {}})
@@ -112,6 +115,25 @@ def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelope
 def test_invalid_or_incomplete_plans_fail_before_execution(rows, offline, review_context):
     with pytest.raises(ValueError):
         generate.plan([FIX], review_context, include_side_effects=True, **offline({"plans": rows}))
+
+
+def test_extra_variant_metadata_is_not_executed_or_used_as_a_default(offline, review_context):
+    row = {
+        **SEED,
+        "mutations": [
+            {"op": "upper", "path": "kwargs.absent"},
+            {"op": "space", "path": "args[0]", "comment": "extra", "args": ["unrelated"]},
+        ],
+    }
+    issues = []
+    plans = generate.plan(
+        [FIX], review_context, issues=issues, **offline({"plans": [row, COUNTER]})
+    )
+    seed = next(p for p in plans if p.mutations)
+    assert [p.args for p in mutate.expand(seed)] == [["word"], [" word "]]
+    assert len(issues) == 2 and all(i["stage"] == "mutation" for i in issues)
+    assert issues[0]["fields"] == ["args", "comment"]
+    assert issues[1]["path"] == "kwargs.absent"
 
 
 def test_atomic_claims_split_dense_batches_without_losing_a_target(review_context, monkeypatch):

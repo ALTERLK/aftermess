@@ -342,7 +342,7 @@ def audit(
     with TemporaryDirectory(prefix="probes-") as folder:
         scripts = []
         for index, plan in enumerate(plans):
-            for probe in mutate.expand(plan):
+            for probe in mutate.expand(plan, issues=issues):
                 if (
                     known
                     and recordings.identity(

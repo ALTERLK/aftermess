@@ -188,3 +188,73 @@ def test_skip_non_behaviors_without_extra_request(offline, review_context):
     opts = offline({"claims": [], "non_behavior": ["s1", "s2"]})
     assert not claims.extract("- housekeeping\n- notes", review_context, **opts)
     opts["provider"].assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Avoid losing a pending batch.",
+        "Prevent duplicate receipts.",
+        "Fix counting a blank line.",
+        "消除空表导出时的异常。",
+    ],
+)
+def test_recheck_only_flagged_clauses_once_with_original_quote(phrase, offline, review_context):
+    text = "- Internal cleanup\n- " + phrase
+    opts = offline(
+        {"claims": [], "non_behavior": ["s1", "s2"]},
+        {"claims": [{**ROW, "quote": phrase, "clause": "s2"}]},
+    )
+    issues = []
+    found, _ = claims.extract_with_fields(text, review_context, issues=issues, **opts)
+    assert [f.quote for f in found] == [phrase]
+    assert issues == [{"stage": "recheck", "clauses": ["s2"]}]
+    first, second = opts["provider"].call_args_list
+    follow = second.args[2]["messages"]
+    assert first.args[2]["messages"][0] != follow[0]
+    assert json.loads(follow[1]["content"])["clauses"] == [claims.clauses(text)[1]]
+    assert claims.extract(text, review_context, **opts) == found
+    assert opts["provider"].call_count == 2
+
+
+def test_recheck_cannot_turn_a_keyword_into_a_claim(offline, review_context):
+    rejected = {"claims": [], "non_behavior": ["s1"]}
+    text = "Document a way to avoid errors."
+    opts = offline(rejected, rejected)
+    assert not claims.extract(text, review_context, **opts)
+    assert opts["provider"].call_count == 2
+    opts = offline(rejected)
+    assert not claims.extract(text, review_context, include_side_effects=True, **opts)
+    opts["provider"].assert_called_once()
+
+
+def test_newly_skipped_clause_gets_one_recheck_without_repeating_other_clauses(
+    offline, review_context
+):
+    text = "Fix count. Prevent loss."
+    first = {**ROW, "quote": "Fix count.", "clause": "s1"}
+    second = {**ROW, "quote": "Prevent loss.", "clause": "s2"}
+    opts = offline(
+        {"claims": [first], "non_behavior": []},
+        {"claims": [], "non_behavior": ["s2"]},
+        {"claims": [second]},
+    )
+    found = claims.extract(text, review_context, **opts)
+    assert [c.quote for c in found] == ["Fix count.", "Prevent loss."]
+    assert len({c.id for c in found}) == 2
+    assert opts["provider"].call_count == 3
+    for call in opts["provider"].call_args_list[1:]:
+        assert json.loads(call.args[2]["messages"][1]["content"])["clauses"] == [
+            claims.clauses(text)[1]
+        ]
+
+
+def test_offline_recheck_miss_keeps_independent_validated_repairs(offline, review_context):
+    text = "Fix count. Prevent loss."
+    known = {**ROW, "quote": "Fix count.", "clause": "s1"}
+    opts = offline({"claims": [known], "non_behavior": ["s2"]})
+    opts["provider"].side_effect = [*opts["provider"].side_effect, claims.model.CacheMiss()]
+    issues = []
+    found, _ = claims.extract_with_fields(text, review_context, issues=issues, **opts)
+    assert [c.quote for c in found] == ["Fix count."]
+    assert issues[-1] == {"stage": "cache", "request": "extraction", "clauses": ["s2"]}

@@ -157,19 +157,36 @@ def requests(ctx, claims, *, graph=None):
         yield {"claims": rows, "functions": list(included.values())}
 
 
-def _parse(raw, allowed, functions, claims):
+def _parse(raw, allowed, functions, claims, issues=None):
     if not isinstance(raw, dict):
         raise ValueError("Expected a branch plan")
     row = raw.copy()
-    evidence = row.pop("decision", None)
-    if not isinstance(evidence, dict) or set(evidence) != {"quote", "target"}:
-        raise ValueError("Missing branch decision")
     claim_id = row.get("claim_id")
     if not isinstance(claim_id, str) or claim_id not in allowed:
         raise ValueError("Unknown branch claim")
-    entry = row.get("target")
+    entry = row.get("target", claims[claim_id].target)
+    if entry not in allowed[claim_id]:
+        raise ValueError("Unrelated branch entry or decision")
+    # Missing evidence does not authorize a source citation. Keep the input
+    # under the same target and check constraints as a regular claim plan.
+    routed = replace(claims[claim_id], target=entry)
+    if "decision" not in row:
+        if issues is not None:
+            issues.append(
+                dict(
+                    stage="branch",
+                    error="Missing decision, using ordinary claim input",
+                    target=entry,
+                    claim_id=claim_id,
+                )
+            )
+        (item,) = parse_plans({"plans": [row]}, claims=[routed], targets=functions, issues=issues)
+        return mutate.expand(item, issues=issues)[0].plan
+    evidence = row.pop("decision")
+    if not isinstance(evidence, dict) or set(evidence) != {"quote", "target"}:
+        raise ValueError("Malformed branch decision")
     site = evidence["target"]
-    if entry not in allowed[claim_id] or site not in allowed[claim_id]:
+    if site not in allowed[claim_id]:
         raise ValueError("Unrelated branch entry or decision")
     fn = functions[site]
     quote = evidence["quote"]
@@ -179,10 +196,8 @@ def _parse(raw, allowed, functions, claims):
         or not any(quote in source for source in [fn["new_source"], *fn["constants"]])
     ):
         raise ValueError("Decision quote not found in new code")
-    # The entry may be a caller of the function the original claim describes.
-    routed = replace(claims[claim_id], target=entry)
-    (item,) = parse_plans({"plans": [row]}, claims=[routed], targets=functions)
-    mutate.expand(item)
+    (item,) = parse_plans({"plans": [row]}, claims=[routed], targets=functions, issues=issues)
+    item = mutate.expand(item, issues=issues)[0].plan
     return replace(item, origin=f"branch:{site}", decision=quote)
 
 
@@ -271,7 +286,7 @@ def plan(ctx, claims, *, provider, cache_dir, issues):
         functions = {f["id"]: f for f in payload["functions"]}
         for raw in plan_rows(data, issues):
             try:
-                item = _parse(raw, allowed, functions, by_id)
+                item = _parse(raw, allowed, functions, by_id, issues)
                 yield item
                 yield from _scenarios(item, ctx.replays, allowed, functions, callers, line_parsers)
             except ValueError as exc:

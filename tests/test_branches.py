@@ -150,7 +150,10 @@ def test_branch_response_metadata_never_supplies_a_missing_decision(offline):
     opts = offline(data)
     issues = []
     items = list(branches.plan(CTX, [PROMISE], issues=issues, **opts))
-    assert len(items) == 1
+    specific, ordinary = items
+    assert specific.decision == ROW["decision"]["quote"]
+    assert ordinary.origin == ordinary.decision == ""
+    assert ordinary.args == specific.args and ordinary.check == specific.check
     assert [e["stage"] for e in issues] == ["envelope", "branch"]
     with pytest.raises(ValueError, match="plans list"):
         list(branches.plan(CTX, [PROMISE], issues=None, **opts))
