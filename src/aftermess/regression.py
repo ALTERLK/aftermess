@@ -116,6 +116,10 @@ class Report:
                 f"参与评分 {totals['scored_cases']} 例，强卡召回 {recall}，严格精度 {precision}。"
             )
         for case in self.cases:
+            for card in case.cards:
+                if card.same_origin:
+                    probes = "、".join(f.evidence.name for f in card.same_origin)
+                    lines.append(f"\n- {case.id} · {card.finding.evidence.name} · 同源 {probes}")
             for target in case.diagnostics.unavailable_targets:
                 lines.append(
                     f"\n- {case.id} · {target['function']} · 无法评估（{target['reason']}）"

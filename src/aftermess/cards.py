@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict
 
 from .compare import failed_entry
-from .normalize import value
+from .normalize import failure_signature, value
 from .quality import call_name
 from .schema import Card, Context, Finding
 
@@ -68,6 +68,24 @@ def _priority(finding: Finding) -> tuple:
     )
 
 
+def _group(findings: list[Finding], names: dict[str, str]) -> list[list[Finding]]:
+    """Group repeatable failures before applying the card limit."""
+    groups: dict[tuple, list[Finding]] = {}
+    for f in sorted(findings, key=_priority):
+        target = f.probe.plan.target
+        function = names.get(target, "")
+        signatures = {failure_signature(r, f.probe.plan.adapter) for r in f.evidence.new}
+        if (function or target) and len(signatures) == 1 and None not in signatures:
+            key = ("failure", function or target, signatures.pop())
+            groups.setdefault(key, []).append(f)
+        else:
+            groups.setdefault(_cause(f, function), [f])
+    for group in groups.values():
+        # Retain the usual tie-breaks among equally strong reproductions.
+        group.sort(key=lambda f: -f.priority)
+    return sorted(groups.values(), key=lambda group: _priority(group[0]))
+
+
 def select(
     findings: list[Finding],
     limit: int = 3,
@@ -82,21 +100,18 @@ def select(
             definition = target.new or target.old
             names[target.id] = f"{definition.file}:{target.function}"
     selected = []
-    seen = set()
     has_presentation = False
-    for finding in sorted(findings, key=_priority):
+    for finding, *others in _group(findings, names):
         if len(selected) >= min(3, limit):
             break
-        cause = _cause(finding, names.get(finding.probe.plan.target, ""))
-        if cause in seen or (finding.presentation and has_presentation):
+        if finding.presentation and has_presentation:
             continue
-        seen.add(cause)
         has_presentation |= finding.presentation
         target = finding.probe.plan.target
         description = "修复未覆盖" if finding.kind == "not_fixed" else "未说明的副作用"
         if finding.cause:
             description += " · " + finding.cause
-        selected.append(Card(finding, description, names.get(target, target or "")))
+        selected.append(Card(finding, description, names.get(target, target or ""), tuple(others)))
     return selected
 
 
@@ -117,6 +132,19 @@ def as_dict(card: Card) -> dict:
         "support": f.support,
         "origin": f.probe.plan.origin,
     }
+    if card.same_origin:
+        result["priority"] = f.priority
+        result["same_origin"] = [
+            {
+                "status": "同源",
+                "probe": other.evidence.name,
+                "priority": other.priority,
+                "input": _input(other),
+                "quote": other.claim.quote if other.claim else None,
+                "check": asdict(other.probe.plan.check) if other.probe.plan.check else None,
+            }
+            for other in card.same_origin
+        ]
     if control := getattr(f.evidence, "type_control", ""):
         result["type_control"] = control
     if f.evidence.old[0]["timeout"]:

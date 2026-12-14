@@ -574,6 +574,9 @@ def review(
         [f for f in ranked if f.priority >= evidence.MIN_PRIORITY], functions=functions
     )
     chosen = {c.finding.evidence.name for c in selected}
+    related = {
+        other.evidence.name: c.finding.evidence.name for c in selected for other in c.same_origin
+    }
     for f in ranked:
         name = f.evidence.name
         log.candidates.append(
@@ -584,7 +587,10 @@ def review(
                 "cause": f.cause,
                 "support": f.support,
                 "priority": f.priority,
-                "status": "出卡"
+                **({"same_origin_as": related[name]} if name in related else {}),
+                "status": "同源"
+                if name in related
+                else "出卡"
                 if name in chosen
                 else "合并或排序未入选"
                 if f.priority >= evidence.MIN_PRIORITY
