@@ -1,0 +1,15 @@
+{
+  "announced_fields": [],
+  "claims": [
+    {
+      "clause": "s1",
+      "id": "k1",
+      "kind": "fix",
+      "property": "解析时不抛异常",
+      "quote": "等待秒数解析器不再因任意大小写的 auto 而报错。",
+      "scope": "等待时长中的 auto，忽略大小写",
+      "target": "t1"
+    }
+  ],
+  "non_behavior": []
+}
