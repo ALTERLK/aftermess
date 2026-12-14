@@ -78,7 +78,16 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
         _key(i["probe"]) for i in data.get("issues", []) if i["stage"] in {"render", "signature"}
     )
     reused = Counter(_key(i["probe"]) for i in data.get("issues", []) if i["stage"] == "included")
-    for row in data["plans"]:
+    skipped = {}
+    for item in data.get("issues", []):
+        if item["stage"] == "budget":
+            mutation = Mutation(**item["mutation"]) if item["mutation"] else None
+            slot = (item["plan_index"], mutation)
+            if slot in skipped:
+                raise ValueError("Duplicate budget omission")
+            skipped[slot] = item
+    index = 0
+    for row_index, row in enumerate(data["plans"]):
         details = {k: v for k, v in row.items() if k not in ("file", "function", "probes")}
         details["mutations"] = tuple(Mutation(**m) for m in details.get("mutations", []))
         if details.get("check"):
@@ -100,15 +109,32 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
                         args=change["args"],
                         kwargs=change["kwargs"],
                     )
-        for item in row["probes"]:
-            mutation = Mutation(**item["mutation"]) if item["mutation"] else None
+        # An omitted input keeps its original script number. Require the exact
+        # plan and mutation, so a missing observation cannot shift later results.
+        names = {}
+        observed = [Mutation(**p["mutation"]) if p["mutation"] else None for p in row["probes"]]
+        for mutation in list(expected):
+            absent = skipped.pop((row_index, mutation), None)
+            if not absent and mutation not in observed:
+                continue
+            index += 1
+            filename = f"p{index:03d}.py"
+            if absent:
+                if absent["name"] != filename or absent["claim_id"] != seed.claim_id:
+                    raise ValueError("Invalid budget omission")
+                del expected[mutation]
+            else:
+                names[mutation] = filename
+        if list(names) != observed:
+            raise ValueError("Invalid cached probe order or input")
+        for mutation, item in zip(observed, row["probes"], strict=True):
             probe = expected.pop(mutation, None)
             if not probe or _key([probe.args, probe.kwargs]) != _key(
                 [item["args"], item["kwargs"]]
             ):
                 raise ValueError("Cached input does not match its plan")
             pair = Pair(**item["result"])
-            if pair.name != f"p{len(pairs) + 1:03d}.py" or len(pair.old) != 2 or len(pair.new) != 2:
+            if pair.name != names[mutation] or len(pair.old) != 2 or len(pair.new) != 2:
                 raise ValueError("Invalid cached probe order or repetition count")
             summary = runner.summarize(pair.old, pair.new)
             if any(getattr(pair, k) != v for k, v in summary.items()):
@@ -123,7 +149,7 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
                 reused[key] -= 1
             else:
                 rejected[key] -= 1
-    if any(rejected.values()) or any(reused.values()) or any(repairs.values()):
+    if skipped or any(rejected.values()) or any(reused.values()) or any(repairs.values()):
         raise ValueError("Incomplete cached probe set")
     return Batch(probes, pairs, functions, promises, fields)
 

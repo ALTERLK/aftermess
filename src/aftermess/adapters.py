@@ -184,7 +184,26 @@ def render(probe: Probe, ctx: Context) -> str:
     return _render(probe, ctx, preflight=False)[1]
 
 
-def prepare(probe: Probe, ctx: Context) -> tuple[Probe, str]:
+def _import_files(config, revision):
+    """Use the same resolved entries as the script, including indirect calls."""
+    files = set()
+    entries = list(config.get("entries", {}).values())
+    if config["adapter"] != "scenario" or any(s["op"] == "call" for s in config["calls"]):
+        entries.append(config)
+    for entry in entries:
+        if command := entry.get("command"):
+            files.add(command["file"])
+        elif binding := entry["bindings"][revision]:
+            if "file" in binding:
+                files.add(binding["file"])
+    for choices in config.get("classes", {}).values():
+        files.add(choices[revision]["file"])
+    return files
+
+
+def prepare(
+    probe: Probe, ctx: Context, *, imports: dict[str, set[str]] | None = None
+) -> tuple[Probe, str]:
     """Return the actual input and script after checking both revisions."""
     if command := entrypoints.option_entry(
         ctx, replace(probe.plan, args=probe.args, kwargs=probe.kwargs)
@@ -192,10 +211,10 @@ def prepare(probe: Probe, ctx: Context) -> tuple[Probe, str]:
         probe = replace(
             probe, plan=replace(probe.plan, adapter="cli", entry=command.id, receiver=None)
         )
-    return _render(probe, ctx, preflight=True)
+    return _render(probe, ctx, preflight=True, imports=imports)
 
 
-def _render(probe, ctx, *, preflight):
+def _render(probe, ctx, *, preflight, imports=None):
     plan = probe.plan
     target = next((t for t in ctx.targets if t.id == plan.target), None)
     if not target:
@@ -276,7 +295,7 @@ def _render(probe, ctx, *, preflight):
         checked = signatures.prepare(probe, ctx, target, extra)
         if checked.args != probe.args or checked.kwargs != probe.kwargs or checked.plan != plan:
             # Recheck the allowlist after moving arguments, including state references.
-            return checked, render(checked, ctx)
+            return _render(checked, ctx, preflight=False, imports=imports)
         probe = checked
     config = {
         "bindings": _bindings(ctx, target),
@@ -288,6 +307,9 @@ def _render(probe, ctx, *, preflight):
         "adapter": plan.adapter,
         "command": _command_spec(ctx, entry),
     }
+    if imports is not None:
+        for revision in (ctx.old, ctx.new):
+            imports[revision] = _import_files(config, revision)
     data = json.dumps(config, ensure_ascii=True, allow_nan=False)
     modules = ["_probe", "_external", "_scene"]
     if plan.adapter in {"http", "cli", "scenario"}:

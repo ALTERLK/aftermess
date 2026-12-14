@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from time import monotonic
 
+from . import budget
 from ._git import git, repository, resolve_commit
 from .console import printed_failure
 from .environment import placeholders, system_env
@@ -310,6 +311,19 @@ def _clean(repo, tree, sha):
         _register(repo, tree, sha)
 
 
+def _trial(script, tree, python, repo, sha, env, schedule, side, **options):
+    # Cleaning or restoring state can also consume the case budget. Never shorten
+    # a single trial to fit: a budget cutoff is not evidence of a program timeout.
+    _clean(repo, tree, sha)
+    if schedule is not None:
+        window = schedule.windows[script.name]
+        timeout = (window.old, window.new)[side]
+        if budget.remaining(schedule.deadline) < timeout:
+            raise budget.Exhausted
+        options["timeout"] = timeout
+    return run_once(script, tree, python, repo, sha, env, **options)
+
+
 def repeat(
     script: Path,
     repo: Path,
@@ -317,25 +331,31 @@ def repeat(
     sha: str,
     python: Path,
     defaults: dict[str, str] | None = None,
+    *,
+    schedule: budget.Schedule | None = None,
+    side: int = 0,
 ) -> list[Observation]:
-    runs = []
-    for _ in range(2):
-        # The checkout is also the working directory. Discard any writes between runs.
-        _clean(repo, tree, sha)
-        runs.append(run_once(script, tree, python, repo, sha, defaults))
-    return runs
+    return [_trial(script, tree, python, repo, sha, defaults, schedule, side) for _ in range(2)]
 
 
-def _upgrade(script, repo, trees, revisions, python, envs):
+def _upgrade(script, repo, trees, revisions, python, envs, schedule=None):
     """Run a fresh old writer per trial. Use its original directory for the new reader."""
     before, after = [], []
     for _ in range(2):
         with _run_directory(trees[0].parent) as folder:
             shared = folder / "shared"
             shared.mkdir()
-            _clean(repo, trees[0], revisions[0])
-            seed = run_once(
-                script, trees[0], python, repo, revisions[0], envs[0], state=shared, phase="write"
+            seed = _trial(
+                script,
+                trees[0],
+                python,
+                repo,
+                revisions[0],
+                envs[0],
+                schedule,
+                0,
+                state=shared,
+                phase="write",
             )
             if seed["timeout"] or seed["exit_code"]:
                 failed = {
@@ -361,14 +381,15 @@ def _upgrade(script, repo, trees, revisions, python, envs):
                             raise ValueError("Invalid state root")
                         shared.rename(folder / "after-control")
                     control.rename(shared)
-                _clean(repo, trees[i], revisions[i])
-                result = run_once(
+                result = _trial(
                     script,
                     trees[i],
                     python,
                     repo,
                     revisions[i],
                     envs[i],
+                    schedule,
+                    i,
                     state=shared,
                     phase="read",
                 )
@@ -484,13 +505,11 @@ def _import_group(repo, executable, parent, code, start, limits, group):
                     script, tree, executable, repo, sha, env, timeout=min(limits.timeout, remaining)
                 )
             ended = monotonic()
-            # Successful rows are reusable, deterministic evidence. Only timeouts
-            # need timing metadata to distinguish a slow import from a queued one.
-            timing = {}
+            # Include interpreter startup, but never charge queue or checkout time.
+            timing = {"elapsed_seconds": round(ended - began, 3)}
             if result["timeout"] or ended > deadline:
                 result["timeout"] = True
                 timing.update(
-                    elapsed_seconds=round(ended - began, 3),
                     timeout_kind="budget" if remaining <= limits.timeout else "module",
                     preflight_seconds=round(ended - start, 3),
                 )
@@ -505,11 +524,13 @@ def preflight(
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
     limits: ImportLimits = DEFAULT_IMPORT_LIMITS,
+    timings: dict[tuple[str, str], float] | None = None,
 ) -> list[dict]:
     """Import each target and linked entry once per existing revision in a fresh process."""
     start = monotonic()
     targets = {d.file for t in ctx.targets for d in (t.old, t.new) if d}
     targets.update(e.file for e in ctx.entries)
+    targets.update(d.file for e in ctx.entries for d in (e.old, e.new) if d)
     repo = repository(repo)
     executable = select_python(repo, python)
     python_info(executable)
@@ -539,7 +560,13 @@ def preflight(
     rows = []
     for side, sha, name, file in requests:
         run, timing = results[sha, name]
-        rows.append({**_import_result(side, file, name, run), **timing})
+        row = _import_result(side, file, name, run)
+        if row["ok"] and timings is not None:
+            timings[sha, file] = timing["elapsed_seconds"]
+        # Keep volatile startup measurements out of replayable evidence.
+        if run["timeout"]:
+            row.update(timing)
+        rows.append(row)
     return rows
 
 
@@ -551,32 +578,64 @@ def run_pair(
     *,
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
+    schedule: budget.Schedule | None = None,
 ) -> list[Pair]:
     """Run each script twice at each revision, with no ancestry or case-file requirement.
 
     Preserve all observations, including timeouts and unstable runs, for diagnostics.
-    Each input is a path to a trusted, already rendered script.
+    Each input is a path to a trusted, already rendered script. With a schedule,
+    return completed pairs in input order and record omissions in schedule.skipped.
     """
     scripts = [Path(p).resolve(strict=True) for p in probes]
     if any(not p.is_file() for p in scripts):
         raise ValueError("Each probe must be a file")
     if len({p.name for p in scripts}) != len(scripts):
         raise ValueError("Probe filenames must be unique")
+    order = scripts
+    if schedule is not None:
+        order = sorted(scripts, key=lambda p: schedule.windows[p.name].priority)
+        if not any(
+            budget.remaining(schedule.deadline) >= schedule.windows[p.name].required(False)
+            for p in scripts
+        ):
+            schedule.skipped.update(p.name for p in scripts)
+            return []
     repo = repository(repo)
     revisions = (resolve_commit(repo, old), resolve_commit(repo, new))
     executable = select_python(repo, python)
     interpreter = python_info(executable)
     if not scripts:
         return []
-    results = []
+    results = {}
     with _checkouts(repo, revisions, worktrees_dir) as (trees, envs):
-        for script in scripts:
+        for script in order:
             with script.open("rb") as stream:
                 upgrade = stream.readline(64).rstrip() == UPGRADE.rstrip().encode()
-            if upgrade:
-                before, after = _upgrade(script, repo, trees, revisions, executable, envs)
-            else:
-                before = repeat(script, repo, trees[0], revisions[0], executable, envs[0])
-                after = repeat(script, repo, trees[1], revisions[1], executable, envs[1])
-            results.append(Pair(name=script.name, **interpreter, **summarize(before, after)))
-    return results
+            if schedule is not None and not schedule.admit(script.name, upgrade):
+                continue
+            try:
+                if upgrade:
+                    before, after = _upgrade(
+                        script, repo, trees, revisions, executable, envs, schedule
+                    )
+                else:
+                    before, after = (
+                        repeat(
+                            script,
+                            repo,
+                            trees[i],
+                            revisions[i],
+                            executable,
+                            envs[i],
+                            schedule=schedule,
+                            side=i,
+                        )
+                        for i in range(2)
+                    )
+            except budget.Exhausted:
+                if schedule is None:
+                    raise
+                schedule.skipped.add(script.name)
+                continue
+            results[script.name] = Pair(name=script.name, **interpreter, **summarize(before, after))
+    return [results[p.name] for p in scripts if p.name in results]

@@ -19,6 +19,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from . import budget
+
 Provider = Callable[[str, str, dict], dict]
 DEFAULT_CACHE_DIR = Path(".local/model-cache")
 
@@ -87,11 +89,32 @@ def _decode(text: str) -> dict:
     raise ValueError("Expected a JSON object")
 
 
-def _post(endpoint: str, key: str, body: dict) -> dict:
+def _timeout(maximum: float, deadline: float | None) -> float:
+    if deadline is None:
+        return maximum
+    left = budget.remaining(deadline)
+    if not left:
+        raise budget.Exhausted
+    return min(maximum, left)
+
+
+def until(provider: Provider | None, deadline: float) -> Provider:
+    """Charge planning to the same clock as preflight and the two checkouts."""
+
+    def send(endpoint, key, body):
+        _timeout(60, deadline)
+        if provider is not None:
+            return provider(endpoint, key, body)
+        return _send(endpoint, key, body, deadline=deadline)
+
+    return send
+
+
+def _post(endpoint: str, key: str, body: dict, *, deadline: float | None = None) -> dict:
     """Perform a single request, without forwarding credentials to redirects."""
     url = urlsplit(endpoint)
     transport = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-    connection = transport(url.hostname, url.port, timeout=60)
+    connection = transport(url.hostname, url.port, timeout=_timeout(60, deadline))
     try:
         connection.request(
             "POST",
@@ -101,7 +124,7 @@ def _post(endpoint: str, key: str, body: dict) -> dict:
         )
         # Non-streaming responses may take minutes to produce a full batch of inputs.
         if connection.sock is not None:
-            connection.sock.settimeout(600)
+            connection.sock.settimeout(_timeout(600, deadline))
         response = connection.getresponse()
         if not 200 <= response.status < 300:
             raise RuntimeError(f"Provider returned HTTP {response.status}")
@@ -110,14 +133,16 @@ def _post(endpoint: str, key: str, body: dict) -> dict:
         connection.close()
 
 
-def _send(endpoint: str, key: str, body: dict) -> dict:
+def _send(endpoint: str, key: str, body: dict, *, deadline: float | None = None) -> dict:
     """Retry only a broken connection, up to three times. Custom providers handle their own budget."""
     for delay in (4, 8, 16):
         try:
-            return _post(endpoint, key, body)
+            return _post(endpoint, key, body, deadline=deadline)
         except (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError):
+            if deadline is not None and budget.remaining(deadline) <= delay:
+                raise budget.Exhausted from None
             time.sleep(delay)
-    return _post(endpoint, key, body)
+    return _post(endpoint, key, body, deadline=deadline)
 
 
 def _store(path: Path, result: dict) -> None:
