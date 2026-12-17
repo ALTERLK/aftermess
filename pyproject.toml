@@ -11,7 +11,11 @@ requires = ["uv_build>=0.11,<0.12"]
 build-backend = "uv_build"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
+dev = [
+    "pytest>=8,<10",
+    "pyyaml>=6.0.5",
+    "ruff>=0.12,<1",
+]
 
 [tool.uv]
 cache-dir = ".uv-cache"
