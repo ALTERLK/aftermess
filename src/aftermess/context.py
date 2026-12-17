@@ -1,0 +1,258 @@
+"""Collect Python definitions and usage evidence from committed blobs, without imports."""
+
+import ast
+import tokenize
+from collections import defaultdict
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+
+from ._git import git, repository, resolve_commit
+from .schema import CallSite, Context, Definition, Target
+
+
+def _files(repo: Path, revision: str) -> dict[str, str]:
+    files = {}
+    for row in git(repo, "ls-tree", "-rz", revision).split(b"\0"):
+        if row.startswith(b"100") and row.endswith(b".py"):
+            info, path = row.split(b"\t", 1)
+            files[path.decode("utf-8", "surrogateescape")] = info.split()[2].decode()
+    return files
+
+
+def _sources(repo: Path, objects: set[str]) -> dict[str, bytes]:
+    """Read each distinct blob once, even when it occurs in both versions."""
+    if not objects:
+        return {}
+    request = "".join(f"{sha}\n" for sha in sorted(objects)).encode()
+    response = BytesIO(git(repo, "cat-file", "--batch", data=request))
+    sources = {}
+    while header := response.readline():
+        sha, kind, size = header.split()
+        if kind != b"blob":
+            raise ValueError("Expected a file in the revision")
+        sources[sha.decode()] = response.read(int(size))
+        if response.read(1) != b"\n":
+            raise ValueError("Incomplete file data")
+    return sources
+
+
+def _is_test(file: str) -> bool:
+    path = PurePosixPath(file)
+    return (
+        bool({"tests", "test"} & set(path.parts[:-1]))
+        or path.name.startswith("test_")
+        or path.name.endswith("_test.py")
+        or path.name in {"test.py", "conftest.py"}
+    )
+
+
+def _module(file: str) -> tuple[str, str]:
+    parts = file.removeprefix("src/").removesuffix(".py").split("/")
+    package = ".".join(parts[:-1])
+    return (package if parts[-1] == "__init__" else ".".join(parts)), package
+
+
+def _definition(
+    file: str, lines: list[str], node: ast.FunctionDef | ast.AsyncFunctionDef
+) -> Definition:
+    start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    signature = f"{node.name}({ast.unparse(node.args)})"
+    if isinstance(node, ast.AsyncFunctionDef):
+        signature = "async " + signature
+    if node.returns:
+        signature += " -> " + ast.unparse(node.returns)
+    return Definition(file, node.lineno, signature, "".join(lines[start - 1 : node.end_lineno]))
+
+
+class _Index(ast.NodeVisitor):
+    """Index lexical calls, including aliases, constructors and simple receiver bindings."""
+
+    def __init__(self, file: str, raw: bytes):
+        encoding, _ = tokenize.detect_encoding(BytesIO(raw).readline)
+        source = raw.decode(encoding)
+        self.lines = source.splitlines(keepends=True)
+        self.is_test = _is_test(file)
+        self.file = file
+        self.module, self.package = _module(file)
+        self.scope = self.module
+        self.names: dict[str, str] = {}
+        self.imports: dict[str, str] = {}
+        self.definitions: dict[str, Definition] = {}
+        self.calls: list[tuple[str, int, str]] = []
+        self.visit(ast.parse(source, filename=file))
+
+    def _resolve(self, node: ast.expr) -> str:
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id, f"{self.module}.{node.id}")
+        if isinstance(node, ast.Attribute):
+            base = node.value.func if isinstance(node.value, ast.Call) else node.value
+            owner = self._resolve(base)
+            return f"{owner}.{node.attr}" if owner else ""
+        return ""
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            first = alias.name.split(".")[0]
+            self.names[alias.asname or first] = alias.name if alias.asname else first
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        prefix = node.module or ""
+        if node.level:
+            parts = self.package.split(".")
+            base = parts[: max(0, len(parts) + 1 - node.level)]
+            prefix = ".".join([*base, prefix]).strip(".")
+        for alias in node.names:
+            local = alias.asname or alias.name
+            self.names[local] = f"{prefix}.{alias.name}".lstrip(".")
+            if self.scope == self.module:
+                self.imports[f"{self.module}.{local}"] = self.names[local]
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        outer, names = self.scope, self.names
+        self.scope = f"{outer}.{node.name}"
+        self.names = names.copy()
+        self.names.update({"self": self.scope, "cls": self.scope})
+        self.generic_visit(node)
+        self.scope, self.names = outer, names
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        outer, names = self.scope, self.names
+        self.scope = f"{outer}.{node.name}"
+        if outer == self.module:
+            names[node.name] = self.scope
+            self.imports.pop(self.scope, None)
+        if not self.is_test:
+            self.definitions[self.scope] = _definition(self.file, self.lines, node)
+        self.names = names.copy()
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            if arg.arg not in {"self", "cls"}:
+                self.names[arg.arg] = self._resolve(arg.annotation) if arg.annotation else ""
+        for item in node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.names[item.name] = f"{self.scope}.{item.name}"
+        self.generic_visit(node)
+        self.scope, self.names = outer, names
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.generic_visit(node)
+        value = node.value.func if isinstance(node.value, ast.Call) else node.value
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                self.names[target.id] = self._resolve(value)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.generic_visit(node)
+        if isinstance(node.target, ast.Name):
+            self.names[node.target.id] = self._resolve(node.annotation)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if key := self._resolve(node.func):
+            self.calls.append((key, node.lineno, ast.unparse(node)))
+        self.generic_visit(node)
+
+
+class _Revision:
+    def __init__(self, revision: str, indexes: list[_Index]):
+        self.definitions = {}
+        self.aliases = {}
+        self.sites = defaultdict(list)
+        for index in indexes:
+            self.definitions.update(index.definitions)
+            self.aliases.update(index.imports)
+        for index in indexes:
+            for name, line, expression in index.calls:
+                key = self.resolve(name)
+                if key + ".__init__" in self.definitions:
+                    key += ".__init__"
+                if key in self.definitions:
+                    self.sites[key].append(CallSite(revision, index.file, line, expression))
+
+    def resolve(self, name: str) -> str:
+        """Follow explicit re-exports without running package initializers."""
+        seen = set()
+        while name not in self.definitions:
+            prefix = name
+            while prefix and prefix not in self.aliases:
+                prefix = prefix.rpartition(".")[0]
+            if not prefix or prefix in seen:
+                break
+            seen.add(prefix)
+            name = self.aliases[prefix] + name[len(prefix) :]
+        return name
+
+
+def _match(left: _Revision, right: _Revision, deleted: set[str], added: set[str]):
+    """Pair by import path, then by unambiguous same-package moves between files."""
+    old, new = left.definitions, right.definitions
+    lost = defaultdict(list)
+    found = defaultdict(list)
+    for keys, definitions, paths, groups in (
+        (old.keys() - new.keys(), old, deleted, lost),
+        (new.keys() - old.keys(), new, added, found),
+    ):
+        for key in keys:
+            definition = definitions[key]
+            if definition.file in paths:
+                module, package = _module(definition.file)
+                groups[package, key.removeprefix(module + "."), definition.signature].append(key)
+    moves = {
+        lost[k][0]: found[k][0]
+        for k in lost.keys() & found.keys()
+        if len(lost[k]) == len(found[k]) == 1
+    }
+    for key in sorted((old.keys() | new.keys()) - set(moves.values())):
+        yield left.resolve(key), right.resolve(moves.get(key, key))
+
+
+def collect(repo: Path, old: str, new: str) -> Context:
+    """Read two arbitrary commits, including usage in unchanged Python files.
+
+    The evidence is static. Dynamic dispatch can be unresolved. Files that fail
+    to parse on either side are reported and omitted on both sides.
+    """
+    repo = repository(repo)
+    old, new = resolve_commit(repo, old), resolve_commit(repo, new)
+    diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, "--", "*.py")
+    before, after = _files(repo, old), _files(repo, new)
+    sources = _sources(repo, set(before.values()) | set(after.values()))
+    indexes = {}
+    skipped = set()
+    for file, sha in sorted(before.items() | after.items()):
+        try:
+            indexes[file, sha] = _Index(file, sources[sha])
+        except (SyntaxError, ValueError, RecursionError):
+            skipped.add(file)
+
+    def snapshot(ref, files):
+        return _Revision(ref, [indexes[f, sha] for f, sha in files.items() if f not in skipped])
+
+    left, right = snapshot(old, before), snapshot(new, after)
+    targets = []
+    for a, b in _match(left, right, before.keys() - after.keys(), after.keys() - before.keys()):
+        previous, current = left.definitions.get(a), right.definitions.get(b)
+        if (
+            previous
+            and current
+            and previous.file == current.file
+            and previous.source == current.source
+        ):
+            continue
+        definition = previous or current
+        module, _ = _module(definition.file)
+        name = (a if previous else b).removeprefix(module + ".")
+        sites = left.sites[a] + right.sites[b]
+        targets.append(
+            Target(
+                id=f"t{len(targets) + 1}",
+                function=name,
+                old=previous,
+                new=current,
+                call_sites=tuple(site for site in sites if not _is_test(site.file)),
+                tests=tuple(site for site in sites if _is_test(site.file)),
+            )
+        )
+    return Context(
+        old, new, diff.decode("utf-8", "replace"), tuple(targets), tuple(sorted(skipped))
+    )
