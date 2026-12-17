@@ -32,6 +32,20 @@ class Target:
     new: Definition | None
     call_sites: tuple[CallSite, ...] = ()
     tests: tuple[CallSite, ...] = ()
+    constants: tuple[str, ...] = ()
+    record: bool = False
+
+
+@dataclass(frozen=True)
+class Boundary:
+    """A comparison bound on a parameter or on the size of its value."""
+
+    target: str
+    parameter: str
+    limit: int | float
+    direction: int
+    length: bool = False
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,6 +55,16 @@ class Context:
     diff: str
     targets: tuple[Target, ...]
     skipped: tuple[str, ...] = ()
+    # Keep the per-definition inputs of the first planning pass stable across
+    # local pairing and discovery of declarative, constructor-only constraints.
+    changes: tuple[Target, ...] | None = None
+    aliases: dict[str, str] = field(default_factory=dict)
+    boundaries: tuple[Boundary, ...] = ()
+    replays: tuple["Plan", ...] = ()
+
+    @property
+    def planning_targets(self) -> tuple[Target, ...]:
+        return self.targets if self.changes is None else self.changes
 
 
 @dataclass(frozen=True)
@@ -87,6 +111,8 @@ class Plan:
     observe: str = "return"
     check: Check | None = None
     receiver: dict | None = None
+    origin: str = ""
+    decision: str = ""
 
 
 @dataclass(frozen=True)
@@ -220,7 +246,7 @@ def _parse_mutation(raw: object) -> Mutation:
     op = _choice(
         row.get("op"),
         "mutation",
-        {"space", "quote", "quote_path", "upper", "lower", "nest", "escape"},
+        {"space", "quote", "quote_path", "spaced_path", "upper", "lower", "nest", "escape"},
     )
     mutation = Mutation(path, op)
     mutation.parts()

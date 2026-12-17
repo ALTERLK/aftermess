@@ -2,10 +2,10 @@
 
 import json
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import model, mutate
+from . import boundaries, branches, model, mutate, replay
 from .schema import Claim, Context, Plan, Probe, Target, parse_plans
 
 # Bound response size when a single commit touches many definitions.
@@ -71,12 +71,37 @@ def plan(
         if claim.target not in targets:
             raise ValueError(f"Unknown target: {claim.target}")
     plans = []
-    for start in range(0, len(ctx.targets), _BATCH_SIZE):
-        batch = ctx.targets[start : start + _BATCH_SIZE]
+    for start in range(0, len(ctx.planning_targets), _BATCH_SIZE):
+        batch = ctx.planning_targets[start : start + _BATCH_SIZE]
         ids = {t.id for t in batch}
         linked = [c for c in claims if c.target in ids]
         plans.extend(_batch(linked, batch, provider=provider, cache_dir=cache_dir, issues=issues))
-    return plans
+    plans = [replace(p, target=ctx.aliases.get(p.target, p.target)) for p in plans]
+    # A literal replay takes precedence over a synthesized ordinary input.
+    local = [*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)]
+    bounds = boundaries.plans(ctx, [*local, *plans])
+    extra = list(branches.plan(ctx, claims, provider=provider, cache_dir=cache_dir, issues=issues))
+    projected = replay.legacy(ctx, [*plans, *extra])
+    unique = {}
+    containers = [m for p in ctx.replays for m in mutate.containers(p)]
+    for p in (*local, *bounds, *containers, *plans, *extra, *projected):
+        key = json.dumps(
+            [
+                p.target,
+                p.claim_id,
+                p.adapter,
+                p.receiver,
+                p.args,
+                p.kwargs,
+                p.observe,
+                [asdict(m) for m in p.mutations],
+                asdict(p.check) if p.check else None,
+            ],
+            sort_keys=True,
+            allow_nan=False,
+        )
+        unique.setdefault(key, mutate.scenario(p))
+    return list(unique.values())
 
 
 def _batch(

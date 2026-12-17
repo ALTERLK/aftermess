@@ -1,6 +1,7 @@
 """Extract claims that can be traced to verbatim statements in an explanation."""
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from . import model
@@ -17,10 +18,10 @@ def extract_with_fields(
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
 ) -> tuple[list[Claim], tuple[str, ...]]:
     """Extract both promises and announced fields with a single cached request."""
-    if not ctx.targets or not text.strip():
+    if not ctx.planning_targets or not text.strip():
         return [], ()
     targets = []
-    for t in ctx.targets:
+    for t in ctx.planning_targets:
         definition = t.new or t.old
         targets.append(
             {
@@ -50,7 +51,8 @@ def extract_with_fields(
             )
             continue
         kept.append(row)
-    claims = parse_claims({"claims": kept}, explanation=text, targets={t.id for t in ctx.targets})
+    claims = parse_claims({"claims": kept}, explanation=text, targets={t["id"] for t in targets})
+    claims = [replace(c, target=ctx.aliases.get(c.target, c.target)) for c in claims]
     return claims, fields
 
 

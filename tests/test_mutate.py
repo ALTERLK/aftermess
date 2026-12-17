@@ -1,6 +1,6 @@
 import pytest
 
-from aftermess.mutate import expand
+from aftermess.mutate import containers, expand, scenario
 from aftermess.schema import Mutation, Plan, parse_plans
 
 
@@ -73,3 +73,96 @@ def test_escape_adds_one_level_and_nest_accepts_objects():
 def test_invalid_mutations_are_explicit(path, operation):
     with pytest.raises(ValueError):
         expand(Plan(target="t1", args=["text", 42], mutations=(Mutation(path, operation),)))
+
+
+def test_sequence_changes_matching_slots_including_repeats_and_later_steps():
+    steps = [
+        {"args": ["put", {"line": "alpha -i one"}], "repeat": 3},
+        {"args": ["skip"]},
+        {"args": ["put", {"line": "alpha -o two"}]},
+    ]
+    plan = Plan(
+        target="t1",
+        adapter="sequence",
+        args=steps,
+        mutations=(Mutation("args[2].args[1].line", "spaced_path"),),
+    )
+    seed, variant = expand(plan)
+    assert seed.args == steps and variant.args[0]["repeat"] == 3
+    assert variant.args[1] == steps[1]
+    assert [variant.args[i]["args"][1]["line"] for i in [0, 2]] == [
+        '"sample folder/alpha" -i one',
+        '"sample folder/alpha" -o two',
+    ]
+    assert variant.args[0]["args"][0] == "put"
+
+
+def test_multiline_operations_keep_line_endings_and_blank_lines():
+    plan = Plan(
+        target="t1",
+        kwargs={"script": "  a.exe --verbose\r\n\r\nb.com two\n"},
+        mutations=tuple(Mutation("kwargs.script", op) for op in ("quote_path", "space", "upper")),
+    )
+    seed, quoted, spaced, upper = expand(plan)
+    assert quoted.kwargs["script"] == '  "a.exe" --verbose\r\n\r\n"b.com" two\n'
+    assert spaced.kwargs["script"] == "   a.exe --verbose \r\n\r\n b.com two \n"
+    assert upper.kwargs["script"] == seed.kwargs["script"].upper()
+
+
+def test_sequence_of_multiline_values_keeps_each_argument_tail():
+    values = [r"C:\bin\edit.exe -n", r'"C:\sample folder\view.exe" -s']
+    steps = [{"kwargs": {"body": line + "\nnext.exe"}} for line in values]
+    plan = Plan(
+        target="t1",
+        adapter="sequence",
+        args=steps,
+        mutations=(Mutation("args[0].kwargs.body", "spaced_path"),),
+    )
+    _, variant = expand(plan)
+    assert [step["kwargs"]["body"] for step in variant.args] == [
+        first + '\n"sample folder/next.exe"'
+        for first in [
+            r'"C:\bin\sample folder\edit.exe" -n',
+            values[1],
+        ]
+    ]
+
+
+@pytest.mark.parametrize("path", ["args[0].repeat", "args[0].args", "args[1].kwargs.x"])
+def test_sequence_mutation_cannot_edit_control_data_or_missing_seed(path):
+    with pytest.raises(ValueError):
+        expand(
+            Plan(
+                target="t1",
+                adapter="sequence",
+                args=[{"args": ["hi"], "repeat": 2}],
+                mutations=(Mutation(path, "nest"),),
+            )
+        )
+
+
+def test_unannotated_sequences_also_get_whole_scenario_variants():
+    steps = [
+        {"args": ["fmt", {"text": "fmt --source 1"}], "repeat": 4},
+        {"args": ["fmt", {"text": "fmt --sink 2"}]},
+    ]
+    seed = Plan("a", adapter="sequence", args=steps)
+    varied = expand(scenario(seed))
+    shifted = next(p for p in varied if p.mutation and p.mutation.op == "spaced_path")
+    assert all(s["args"][0] == "fmt" for s in shifted.args)
+    assert [s["args"][1]["text"] for s in shifted.args] == [
+        '"sample folder/fmt" --source 1',
+        '"sample folder/fmt" --sink 2',
+    ]
+    assert seed.args == steps and not seed.mutations
+
+
+def test_serialized_examples_can_cross_one_container_boundary():
+    p = Plan("t1", args=['{"x":"ab"}', "word"], kwargs={"value": '[{"id": 4}]'})
+    wrapped, unwrapped, outer, inner = containers(p)
+    assert wrapped.args == ['[{"x":"ab"}]', "word"]
+    assert unwrapped.args == ["ab", "word"]
+    assert outer.kwargs == {"value": '[[{"id": 4}]]'}
+    assert inner.kwargs == {"value": '{"id": 4}'}
+    assert wrapped.kwargs == p.kwargs and inner.args == p.args
+    assert not list(containers(Plan("t1", args=["not a message", "{bad", "", "[]"])))
