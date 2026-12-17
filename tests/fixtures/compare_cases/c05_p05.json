@@ -1,0 +1,84 @@
+{
+  "source": {
+    "case": "c05_cortex_de3d236",
+    "probe": "p05.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "用空参数列出文档，检索器关联的文档列表依次为 `b.txt` 和 `a.txt`。",
+  "input": {
+    "target": "ToolExecutor.execute",
+    "adapter": "mock",
+    "args": [
+      "list_documents",
+      {}
+    ],
+    "kwargs": {},
+    "receiver": {
+      "args": [
+        {
+          "$object": {
+            "_store": {
+              "$object": {
+                "list_sources": {
+                  "$return": [
+                    "b.txt",
+                    "a.txt"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p05.py",
+    "old": [
+      {
+        "stdout": "'Available documents:\\n- b.txt\\n- a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'Available documents:\\n- b.txt\\n- a.txt'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "'Error: the document list is not available.'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'Error: the document list is not available.'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

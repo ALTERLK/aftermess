@@ -1,0 +1,73 @@
+{
+  "source": {
+    "case": "c11_cortex_8211b0c",
+    "probe": "p06.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "发送温度为 3 的普通请求，模拟服务在温度超过 2 时返回 400 和 `temperature must be between 0 and 2`，否则回复 `ok`。",
+  "input": {
+    "target": "chat",
+    "adapter": "mock",
+    "args": [
+      [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    ],
+    "kwargs": {
+      "temperature": 3
+    },
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p06.py",
+    "old": [
+      {
+        "stdout": "",
+        "exception": "LLMUnavailableError",
+        "message": "LLM provider error: temperature must be between 0 and 2",
+        "exit_code": 1,
+        "timeout": false
+      },
+      {
+        "stdout": "",
+        "exception": "LLMUnavailableError",
+        "message": "LLM provider error: temperature must be between 0 and 2",
+        "exit_code": 1,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "'ok'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "'ok'\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

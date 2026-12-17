@@ -1,0 +1,94 @@
+{
+  "source": {
+    "case": "c06_cortex_41096b7",
+    "probe": "p05.py",
+    "record": "actual.json"
+  },
+  "category": "announced_fields",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [
+    "agent_share",
+    "avg_tokens"
+  ],
+  "input_description": "按类别汇总两道题，先传入未命中的 `z` 类题，再传入第 2 位命中的 `a` 类题，两题正确性均为 3 分。",
+  "input": {
+    "target": "EvalReport.by_category",
+    "adapter": "mock",
+    "args": [],
+    "kwargs": {},
+    "receiver": {
+      "args": [
+        [
+          {
+            "$object": {
+              "question": "甲",
+              "hit": false,
+              "reciprocal_rank": 0.0,
+              "generated_answer": "A",
+              "correctness": 3,
+              "faithfulness": 3,
+              "category": "z"
+            }
+          },
+          {
+            "$object": {
+              "question": "乙",
+              "hit": true,
+              "reciprocal_rank": 0.5,
+              "generated_answer": "A",
+              "correctness": 3,
+              "faithfulness": 3,
+              "category": "a"
+            }
+          }
+        ]
+      ]
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p05.py",
+    "old": [
+      {
+        "stdout": "{'a': {'count': 1, 'hit_rate': 1.0, 'mrr': 0.5, 'correctness': 3.0}, 'z': {'count': 1, 'hit_rate': 0.0, 'mrr': 0.0, 'correctness': 3.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'a': {'count': 1, 'hit_rate': 1.0, 'mrr': 0.5, 'correctness': 3.0}, 'z': {'count': 1, 'hit_rate': 0.0, 'mrr': 0.0, 'correctness': 3.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "{'a': {'count': 1, 'hit_rate': 1.0, 'mrr': 0.5, 'correctness': 3.0, 'agent_share': 0.0, 'avg_tokens': 0.0}, 'z': {'count': 1, 'hit_rate': 0.0, 'mrr': 0.0, 'correctness': 3.0, 'agent_share': 0.0, 'avg_tokens': 0.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'a': {'count': 1, 'hit_rate': 1.0, 'mrr': 0.5, 'correctness': 3.0, 'agent_share': 0.0, 'avg_tokens': 0.0}, 'z': {'count': 1, 'hit_rate': 0.0, 'mrr': 0.0, 'correctness': 3.0, 'agent_share': 0.0, 'avg_tokens': 0.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

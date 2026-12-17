@@ -1,0 +1,66 @@
+{
+  "source": {
+    "case": "c03_keelson_c9eeda2",
+    "probe": "p02.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "给路径检查函数传入文本 `Q:/lab/a.txt`。",
+  "input": {
+    "target": "leaks",
+    "adapter": "direct",
+    "args": [
+      "Q:/lab/a.txt"
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "[]\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "[]\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "['an absolute Windows path (Q:/lab/...)']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "['an absolute Windows path (Q:/lab/...)']\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

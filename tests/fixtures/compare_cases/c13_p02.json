@@ -1,0 +1,104 @@
+{
+  "source": {
+    "case": "c13_keelson_68a87f9",
+    "probe": "p02.py",
+    "record": "actual.json"
+  },
+  "category": "not_fixed",
+  "expected": {
+    "card": true,
+    "kind": "not_fixed"
+  },
+  "usage": "claim",
+  "claim": {
+    "id": "k1",
+    "quote": "run_shell is now keyed on the\n  program and its first argument.",
+    "kind": "fix",
+    "target": "Agent._execute_tool_call",
+    "scope": "程序相同、首个参数不同",
+    "property": "改变首个参数后应能执行请求。"
+  },
+  "announced_fields": [],
+  "input_description": "模拟用带空格的路径 `\"C:\\Dev Tools\\python.exe\"` 连续六次执行 `-c \"print(1)\"`，每次返回 `ok`，随后用同一路径请求 `-m pytest`。",
+  "input": {
+    "target": "Agent._execute_tool_call",
+    "adapter": "sequence",
+    "args": [
+      {
+        "args": [
+          "run_shell",
+          {
+            "command": "\"C:\\Dev Tools\\python.exe\" -c \"print(1)\""
+          }
+        ],
+        "repeat": 6
+      },
+      {
+        "args": [
+          "run_shell",
+          {
+            "command": "\"C:\\Dev Tools\\python.exe\" -m pytest"
+          }
+        ]
+      }
+    ],
+    "kwargs": {},
+    "receiver": {
+      "attrs": {
+        "_external_tools": {
+          "run_shell": {
+            "$return": "ok"
+          }
+        },
+        "_loop_window": [],
+        "_loop_guard_hits": 0
+      }
+    },
+    "observe": "return",
+    "claim_id": "k1",
+    "check": {
+      "op": "not_contains",
+      "value": "Loop guard:"
+    }
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "\"Loop guard: 'run_shell' was called 6 times in the last 6 tool calls and the results are no longer changing. Stop calling tools and give your best final answer now, on a line starting with 'ANSWER:'.\"\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "unchanged",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "source": {
+    "case": "c01_keelson_d653868",
+    "probe": "p03.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "给技能解析函数传入只含一个对象的数组 `[{\"action\":\"add\"}]`。",
+  "input": {
+    "target": "_parse_json_object",
+    "adapter": "direct",
+    "args": [
+      "[{\"action\":\"add\"}]"
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p03.py",
+    "old": [
+      {
+        "stdout": "[{'action': 'add'}]\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "[{'action': 'add'}]\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "{}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

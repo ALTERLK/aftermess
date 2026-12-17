@@ -1,0 +1,70 @@
+{
+  "source": {
+    "case": "c08_keelson_c1b7510",
+    "probe": "p06.py",
+    "record": "actual.json"
+  },
+  "category": "missing_target",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "向一条新总线发布 `notice` 事件，附带的数据为 `{\"type\":\"memo\",\"text\":\"甲\"}`。",
+  "input": {
+    "target": "EventBus.publish",
+    "adapter": "direct",
+    "args": [
+      "notice",
+      {
+        "type": "memo",
+        "text": "甲"
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p06.py",
+    "old": [
+      {
+        "stdout": "",
+        "exception": "AttributeError",
+        "message": "'EventBus' object has no attribute 'publish'",
+        "exit_code": 1,
+        "timeout": false
+      },
+      {
+        "stdout": "",
+        "exception": "AttributeError",
+        "message": "'EventBus' object has no attribute 'publish'",
+        "exit_code": 1,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "('notice', {'type': 'memo', 'text': '甲'})\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('notice', {'type': 'memo', 'text': '甲'})\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

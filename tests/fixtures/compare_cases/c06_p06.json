@@ -1,0 +1,84 @@
+{
+  "source": {
+    "case": "c06_cortex_41096b7",
+    "probe": "p06.py",
+    "record": "actual.json"
+  },
+  "category": "announced_fields",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [
+    "agent_share",
+    "avg_tokens"
+  ],
+  "input_description": "按类别汇总一道不可回答的 `other` 类题，正确性为 5 分，未命中。",
+  "input": {
+    "target": "EvalReport.by_category",
+    "adapter": "mock",
+    "args": [],
+    "kwargs": {},
+    "receiver": {
+      "args": [
+        [
+          {
+            "$object": {
+              "question": "甲",
+              "hit": false,
+              "reciprocal_rank": 0.0,
+              "generated_answer": "A",
+              "correctness": 5,
+              "faithfulness": 4,
+              "category": "other",
+              "answerable": false
+            }
+          }
+        ]
+      ]
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p06.py",
+    "old": [
+      {
+        "stdout": "{'other': {'count': 1, 'hit_rate': nan, 'mrr': nan, 'correctness': 5.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'other': {'count': 1, 'hit_rate': nan, 'mrr': nan, 'correctness': 5.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "{'other': {'count': 1, 'hit_rate': nan, 'mrr': nan, 'correctness': 5.0, 'agent_share': 0.0, 'avg_tokens': 0.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'other': {'count': 1, 'hit_rate': nan, 'mrr': nan, 'correctness': 5.0, 'agent_share': 0.0, 'avg_tokens': 0.0}}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

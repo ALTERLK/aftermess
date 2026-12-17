@@ -1,0 +1,91 @@
+{
+  "source": {
+    "case": "c16_cc-free_a0f59b7",
+    "probe": "p03b.py",
+    "record": ".local/2C/c16/supplemental/original.json"
+  },
+  "category": "not_fixed",
+  "expected": {
+    "card": true,
+    "kind": "not_fixed"
+  },
+  "usage": "claim",
+  "claim": {
+    "id": "k1",
+    "quote": "run_honest() fails a step whose log has sub-test ERROR/FAIL lines, whose result files hold a crash traceback, or\n  that started another engine version (cc-free.ps1 records each launch in CC_FREE_LAUNCH_RECORD).",
+    "kind": "fix",
+    "target": "Check.probe",
+    "scope": "结果中嵌套的崩溃堆栈",
+    "property": "结果文件带堆栈的步骤应判失败。"
+  },
+  "announced_fields": [],
+  "input_description": "分别让 g7 和 h5 的模拟执行抛出 ValueError(\"input\")，按原程序生成含 error 和 A.error 崩溃堆栈的结果文件，再分别检查两个步骤。",
+  "input": {
+    "target": "Check.probe",
+    "adapter": "sequence",
+    "args": [
+      {
+        "args": [
+          {
+            "id": "g7_probe"
+          }
+        ]
+      },
+      {
+        "args": [
+          {
+            "id": "h5_probe"
+          }
+        ]
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return",
+    "claim_id": "k1",
+    "check": {
+      "op": "contains",
+      "value": "'h5.A.error': ('fail',"
+    }
+  },
+  "pair": {
+    "name": "p03b.py",
+    "old": [
+      {
+        "stdout": "{'g7.error': ('ok', False, 1), 'h5.A.error': ('ok', False, 1)}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'g7.error': ('ok', False, 1), 'h5.A.error': ('ok', False, 1)}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "{'g7.error': ('fail', False, 2), 'h5.A.error': ('ok', False, 1)}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'g7.error': ('fail', False, 2), 'h5.A.error': ('ok', False, 1)}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

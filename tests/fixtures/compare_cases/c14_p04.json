@@ -1,0 +1,68 @@
+{
+  "source": {
+    "case": "c14_keelson_d729001",
+    "probe": "p04.py",
+    "record": "actual.json"
+  },
+  "category": "side_effect",
+  "expected": {
+    "card": true,
+    "kind": "side_effect"
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "给模拟 Windows 终端传入两行，第一行是带有单个双引号的注释 `rem \"draft`，第二行是 `echo done`。",
+  "input": {
+    "target": "_run_shell",
+    "adapter": "mock",
+    "args": [
+      {
+        "command": "rem \"draft\necho done"
+      }
+    ],
+    "kwargs": {},
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p04.py",
+    "old": [
+      {
+        "stdout": "('ok', 'rem \"draft\\necho done', '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('ok', 'rem \"draft\\necho done', '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "('Command not run. This shell is cmd.exe on Windows, where a quoted string cannot continue on the next line (line 1 has an unclosed double quote). Put the script on one line, for example python -c \"exec(\\'first\\\\nsecond\\')\", or run a file that already exists.', None, '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('Command not run. This shell is cmd.exe on Windows, where a quoted string cannot continue on the next line (line 1 has an unclosed double quote). Put the script on one line, for example python -c \"exec(\\'first\\\\nsecond\\')\", or run a file that already exists.', None, '')\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

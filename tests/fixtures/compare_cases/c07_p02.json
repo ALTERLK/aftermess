@@ -1,0 +1,68 @@
+{
+  "source": {
+    "case": "c07_cortex_2a59d54",
+    "probe": "p02.py",
+    "record": "actual.json"
+  },
+  "category": "announced_fields",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [
+    "history"
+  ],
+  "input_description": "提问“在哪？”，不提供历史消息。",
+  "input": {
+    "target": "AskRequest",
+    "adapter": "direct",
+    "args": [],
+    "kwargs": {
+      "question": "在哪？"
+    },
+    "receiver": null,
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "{'question': '在哪？', 'top_k': 5, 'mode': 'rag'}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'question': '在哪？', 'top_k': 5, 'mode': 'rag'}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "{'question': '在哪？', 'top_k': 5, 'mode': 'rag', 'history': []}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "{'question': '在哪？', 'top_k': 5, 'mode': 'rag', 'history': []}\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

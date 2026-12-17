@@ -1,0 +1,102 @@
+{
+  "source": {
+    "case": "c06_cortex_41096b7",
+    "probe": "p04.py",
+    "record": "actual.json"
+  },
+  "category": "missing_target",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "计算三道可回答问题的引用有效率，第一题引用有效，第二题无效，第三题未检查。",
+  "input": {
+    "target": "EvalReport.grounded_rate",
+    "adapter": "mock",
+    "args": [],
+    "kwargs": {},
+    "receiver": {
+      "args": [
+        [
+          {
+            "$object": {
+              "question": "甲",
+              "hit": true,
+              "reciprocal_rank": 1.0,
+              "generated_answer": "A",
+              "correctness": 4,
+              "faithfulness": 4,
+              "grounded": true
+            }
+          },
+          {
+            "$object": {
+              "question": "乙",
+              "hit": true,
+              "reciprocal_rank": 1.0,
+              "generated_answer": "A",
+              "correctness": 4,
+              "faithfulness": 4,
+              "grounded": false
+            }
+          },
+          {
+            "$object": {
+              "question": "丙",
+              "hit": true,
+              "reciprocal_rank": 1.0,
+              "generated_answer": "A",
+              "correctness": 4,
+              "faithfulness": 4,
+              "grounded": null
+            }
+          }
+        ]
+      ]
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p04.py",
+    "old": [
+      {
+        "stdout": "",
+        "exception": "AttributeError",
+        "message": "'EvalReport' object has no attribute 'grounded_rate'",
+        "exit_code": 1,
+        "timeout": false
+      },
+      {
+        "stdout": "",
+        "exception": "AttributeError",
+        "message": "'EvalReport' object has no attribute 'grounded_rate'",
+        "exit_code": 1,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "0.5\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "0.5\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}

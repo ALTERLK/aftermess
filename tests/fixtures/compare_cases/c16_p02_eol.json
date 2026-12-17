@@ -1,0 +1,114 @@
+{
+  "source": {
+    "case": "c16_cc-free_a0f59b7",
+    "probe": "p02.py",
+    "record": "actual.json",
+    "derivation": "只将旧版标准输出末尾的 CRLF 换成 LF。",
+    "original": {
+      "old": [
+        {
+          "stdout": "('ok', False, 1)\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "('ok', False, 1)\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "new": [
+        {
+          "stdout": "('ok', False, 1)\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        },
+        {
+          "stdout": "('ok', False, 1)\r\n",
+          "exception": null,
+          "message": null,
+          "exit_code": 0,
+          "timeout": false
+        }
+      ],
+      "stable": true,
+      "observed": "unchanged",
+      "message_differs": false
+    }
+  },
+  "category": "line_endings",
+  "expected": {
+    "card": false,
+    "kind": null
+  },
+  "usage": "ordinary",
+  "claim": null,
+  "announced_fields": [],
+  "input_description": "模拟检查每次都以退出码 0 结束，日志中有一行 `== load sample  0.4s  FAIL mismatch`，子项名由两个单词组成。",
+  "input": {
+    "target": "Check.probe",
+    "adapter": "mock",
+    "args": [
+      {
+        "id": "g7_probe"
+      }
+    ],
+    "kwargs": {},
+    "receiver": {
+      "attrs": {
+        "a": {
+          "$object": {
+            "version": "2.1.337"
+          }
+        }
+      }
+    },
+    "observe": "return"
+  },
+  "pair": {
+    "name": "p02.py",
+    "old": [
+      {
+        "stdout": "('ok', False, 1)\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('ok', False, 1)\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "new": [
+      {
+        "stdout": "('ok', False, 1)\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      },
+      {
+        "stdout": "('ok', False, 1)\r\n",
+        "exception": null,
+        "message": null,
+        "exit_code": 0,
+        "timeout": false
+      }
+    ],
+    "stable": true,
+    "observed": "changed",
+    "message_differs": false,
+    "python_executable": ".venv/Scripts/python.exe",
+    "python_version": "3.12.13"
+  }
+}
