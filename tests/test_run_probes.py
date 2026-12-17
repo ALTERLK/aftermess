@@ -1,5 +1,12 @@
 import hashlib
+import json
+import os
+import sys
+import venv
 from datetime import datetime
+from pathlib import Path
+
+import pytest
 
 
 def test_observations_and_isolation(prepared):
@@ -41,6 +48,8 @@ print(sample.VERSION)
     )
     assert report["locked_at"] == lock["locked_at"]
     assert datetime.fromisoformat(report["locked_at"]) <= datetime.fromisoformat(report["run_at"])
+    assert Path(report["python_executable"]) == Path(sys.executable)
+    assert report["python_version"] == sys.version.split()[0]
     data = report["probes"]
     assert {name: r["observed"] for name, r in data.items()} == {
         "change.py": "changed",
@@ -74,6 +83,56 @@ print(sample.VERSION)
     assert b.git("rev-parse", "HEAD").decode().strip() == b.sha
     assert b.worktrees() == worktrees
     assert not list((b.root / ".worktrees").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("envs", "requested", "selected"),
+    [
+        (["venv"], None, "venv"),
+        (["venv", ".venv"], None, ".venv"),
+        ([".venv", "custom env"], "custom env", "custom env"),
+    ],
+)
+def test_interpreter_selection(single, envs, requested, selected):
+    b = single
+    relative = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    for name in envs:
+        venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(b.repo / name)
+    b.probes(
+        {
+            "probe.py": """\
+import json, sample, sys
+print(json.dumps([sys.executable, sys.prefix, sys.version.split()[0], sample.VERSION]))
+"""
+        }
+    )
+    b.tool("lock_predictions", b.case)
+    args = ["--python", (b.repo / requested / relative).relative_to(b.root)] if requested else []
+    b.tool("run_probes", b.case, *args)
+    report = b.read("actual.json")
+    expected = b.repo / selected
+    assert Path(report["python_executable"]) == expected / relative
+    assert report["python_version"] == sys.version.split()[0]
+    for label, revision in (("old", 1), ("new", 2)):
+        runs = report["probes"]["probe.py"][label]
+        assert len(runs) == 2
+        for run in runs:
+            assert run["exit_code"] == 0
+            executable, prefix, version, value = json.loads(run["stdout"])
+            assert Path(executable) == Path(report["python_executable"])
+            assert Path(prefix) == expected
+            assert version == report["python_version"]
+            assert value == revision
+
+
+def test_invalid_python_does_not_fall_back_or_bypass_lock(single):
+    b = single
+    args = ["--python", b.root / "missing interpreter"]
+    assert "predictions.lock" in b.tool("run_probes", b.case, *args, ok=False).stderr
+    b.tool("lock_predictions", b.case)
+    assert "missing interpreter" in b.tool("run_probes", b.case, *args, ok=False).stderr
+    assert not (b.case / "actual.json").exists()
+    assert not (b.root / ".worktrees").exists()
 
 
 def test_lock_changed_mid_run_cleans_up_without_publishing(single):
