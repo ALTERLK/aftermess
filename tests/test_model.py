@@ -117,5 +117,6 @@ def test_request_shape_and_http_error_redaction(tmp_path, monkeypatch):
     assert model.request_json("task", {}, cache_dir=tmp_path) == {"result": "ok"}
     transport.assert_called_with("example.invalid", None, timeout=60)
     assert conn.request.call_args.args == ("POST", "/proxy/v1/chat/completions")
+    conn.sock.settimeout.assert_called_with(600)
     assert conn.request.call_args.kwargs["headers"]["Authorization"] == "Bearer sample-credential"
     assert json.loads(conn.request.call_args.kwargs["body"])["model"] == "test-v1"

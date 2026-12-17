@@ -2,10 +2,38 @@ import os
 import sys
 import venv
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from aftermess import runner
+
+
+def test_transient_windows_lock_retries_cleanup_only(monkeypatch, tmp_path):
+    folder = Mock()
+    folder.name = str(tmp_path)
+    locked = PermissionError("busy")
+    locked.winerror = 32
+    folder.cleanup.side_effect = [locked, None]
+    monkeypatch.setattr(runner, "TemporaryDirectory", lambda **kw: folder)
+    monkeypatch.setattr(runner.time, "sleep", Mock())
+    with runner._run_directory(tmp_path) as directory:
+        assert directory == tmp_path
+    assert folder.cleanup.call_count == 2
+
+    folder.cleanup.reset_mock()
+    folder.cleanup.side_effect = locked
+    with pytest.raises(PermissionError):
+        with runner._run_directory(tmp_path):
+            pass
+    assert folder.cleanup.call_count == 6
+
+    folder.cleanup.reset_mock()
+    folder.cleanup.side_effect = PermissionError("unrelated")
+    with pytest.raises(PermissionError, match="unrelated"):
+        with runner._run_directory(tmp_path):
+            pass
+    folder.cleanup.assert_called_once()
 
 
 def test_run_pair_supports_non_adjacent_revisions_in_either_order(box, monkeypatch):

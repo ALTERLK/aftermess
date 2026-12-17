@@ -15,6 +15,11 @@ def main(argv: list[str] | None = None, **options) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--python", help="Interpreter for both revisions")
     common.add_argument("--cache-dir", type=Path, default=model.DEFAULT_CACHE_DIR)
+    common.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Run both revisions and report claims, inputs and raw observations without review",
+    )
     parser = argparse.ArgumentParser(prog="aftermess", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     audit = commands.add_parser("audit", parents=[common], help="Review two commits")
@@ -31,18 +36,11 @@ def main(argv: list[str] | None = None, **options) -> int:
     args = parser.parse_args(argv)
     options.setdefault("python", args.python)
     options.setdefault("cache_dir", args.cache_dir)
+    if args.plan_only:
+        options["plan_only"] = True
     try:
-        if args.action == "audit":
-            selected = pipeline.audit(args.repo, args.old, args.new, args.explanation, **options)
-            result = {"cards": [cards.as_dict(c) for c in selected]}
-        elif args.action == "case":
-            if args.case.is_dir():
-                case = regression.run_case(args.case, **options)
-            else:
-                case = regression.evaluate(cases, case_ids=[str(args.case)], **options).cases[0]
-            result = case.as_dict()
-        else:
-            result = regression.evaluate(args.cases, case_ids=args.ids, **options).as_dict()
+        with model.local_settings(Path(".env")):
+            result = _run(args, cases, options)
     except (
         OSError,
         ValueError,
@@ -55,6 +53,21 @@ def main(argv: list[str] | None = None, **options) -> int:
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
+
+
+def _run(args, cases: Path, options: dict) -> dict:
+    if args.action == "audit":
+        selected = pipeline.audit(args.repo, args.old, args.new, args.explanation, **options)
+        if isinstance(selected, pipeline.PlanReport):
+            return selected.as_dict()
+        return {"cards": [cards.as_dict(c) for c in selected]}
+    if args.action == "case":
+        if args.case.is_dir():
+            case = regression.run_case(args.case, **options)
+        else:
+            case = regression.evaluate(cases, case_ids=[str(args.case)], **options).cases[0]
+        return case.as_dict()
+    return regression.evaluate(args.cases, case_ids=args.ids, **options).as_dict()
 
 
 if __name__ == "__main__":

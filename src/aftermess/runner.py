@@ -6,8 +6,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -107,6 +108,25 @@ def stop_process(proc: subprocess.Popen) -> None:
     proc.wait(timeout=5)
 
 
+@contextmanager
+def _run_directory(parent: Path):
+    folder = TemporaryDirectory(dir=parent)
+    try:
+        yield Path(folder.name)
+    finally:
+        # Windows may keep the working directory open briefly after a process tree exits.
+        for delay in (0.05, 0.1, 0.2, 0.4, 0.8):
+            try:
+                folder.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32:
+                    raise
+                time.sleep(delay)
+        else:
+            folder.cleanup()
+
+
 def run_once(
     script: Path, tree: Path, python: Path, repo: Path, revision: str | None = None
 ) -> Observation:
@@ -114,8 +134,8 @@ def run_once(
     if revision is not None:
         env["AFTERMESS_REVISION"] = revision
     env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    with TemporaryDirectory(dir=tree.parent) as folder:
-        temp = Path(folder)
+    with _run_directory(tree.parent) as temp:
+        folder = str(temp)
         cwd = temp / "cwd"
         cwd.mkdir()
         env.update(TMPDIR=folder, TEMP=folder, TMP=folder)

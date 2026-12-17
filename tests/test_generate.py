@@ -52,6 +52,43 @@ def test_each_target_gets_ordinary_examples_without_any_claim(offline, review_co
         )
 
 
+def test_batches_keep_target_ids_and_only_receive_their_own_claims(
+    offline, review_context, monkeypatch
+):
+    monkeypatch.setattr(generate, "_BATCH_SIZE", 1)
+    (t,) = review_context.targets
+    ctx = replace(review_context, targets=(t, replace(t, id="t2")))
+    opts = offline(
+        {"plans": DAILY},
+        {"plans": [SEED, COUNTER, *[{**item, "target": "t2"} for item in DAILY]]},
+    )
+    plans = generate.plan([replace(FIX, target="t2")], ctx, **opts)
+    assert [p.target for p in plans] == ["t1"] * 2 + ["t2"] * 4
+    first, second = [
+        json.loads(call.args[2]["messages"][1]["content"])
+        for call in opts["provider"].call_args_list
+    ]
+    assert first["claims"] == [] and first["functions"][0]["id"] == "t1"
+    assert second["claims"][0]["target"] == second["functions"][0]["id"] == "t2"
+    with pytest.raises(ValueError, match="Unknown target: absent"):
+        generate.plan([replace(FIX, target="absent")], ctx, **opts)
+    assert opts["provider"].call_count == 2
+
+
+def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelopes(
+    offline, review_context
+):
+    issues = []
+    invalid = {**SEED, "mutations": [{"path": "args[1]", "op": "upper"}]}
+    opts = offline({"plans": [invalid, *DAILY]})
+    plans = generate.plan([FIX], review_context, issues=issues, **opts)
+    assert len(plans) == 2
+    assert [x["stage"] for x in issues] == ["plan", "coverage"]
+    assert issues[0]["plan"] == invalid and "k1" in issues[1]["error"]
+    with pytest.raises(ValueError, match="plans list"):
+        generate.plan([], review_context, issues=[], **offline({"plans": {}}))
+
+
 @pytest.mark.parametrize(
     "rows",
     [
