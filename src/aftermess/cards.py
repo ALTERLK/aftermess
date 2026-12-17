@@ -20,6 +20,8 @@ def _input(finding: Finding) -> dict:
 
 def _cause(finding: Finding) -> tuple:
     group = (finding.kind, finding.probe.plan.target)
+    if finding.group:
+        return (*group, *finding.group)
     if finding.cause:
         return (finding.kind, "cause", finding.cause)
     if finding.claim:
@@ -31,12 +33,18 @@ def _cause(finding: Finding) -> tuple:
 def _priority(finding: Finding) -> tuple:
     # Prefer a missed promise, then the shortest reproducible representative.
     text = json.dumps(_input(finding), ensure_ascii=False, sort_keys=True)
-    return (finding.kind != "not_fixed", len(text), text, finding.evidence.name)
+    return (-finding.priority, finding.kind != "not_fixed", len(text), text, finding.evidence.name)
 
 
-def select(findings: list[Finding], limit: int = 3, *, ctx: Context | None = None) -> list[Card]:
+def select(
+    findings: list[Finding],
+    limit: int = 3,
+    *,
+    ctx: Context | None = None,
+    functions: dict[str, str] | None = None,
+) -> list[Card]:
     """Keep one representative per cause, up to the requested limit and at most three."""
-    names = {}
+    names = dict(functions or {})
     if ctx:
         for target in ctx.targets:
             definition = target.new or target.old
@@ -61,7 +69,8 @@ def select(findings: list[Finding], limit: int = 3, *, ctx: Context | None = Non
 def as_dict(card: Card) -> dict:
     """Include the complete concrete input and one stable run from each side."""
     f = card.finding
-    return {
+    result = {
+        "probe": f.evidence.name,
         "description": card.description,
         "kind": f.kind,
         "function": card.function,
@@ -70,4 +79,11 @@ def as_dict(card: Card) -> dict:
         "check": asdict(f.probe.plan.check) if f.probe.plan.check else None,
         "old": f.evidence.old[0],
         "new": f.evidence.new[0],
+        "normalization": list(getattr(f.evidence, "reasons", ())),
+        "support": f.support,
+        "origin": f.probe.plan.origin,
     }
+    raw = getattr(f.evidence, "original", None)
+    if raw and result["normalization"]:
+        result["raw"] = {"old": raw.old[0], "new": raw.new[0]}
+    return result

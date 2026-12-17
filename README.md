@@ -23,7 +23,7 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
   ↓
 将两版代码放在独立的 Git 工作树里，同一输入在每个版本上跑两次
   ↓
-丢弃超时或不稳定的结果，比较输出内容，过滤噪音
+单列超时、缺失或不稳定的结果，比较稳定的输出内容，过滤噪音
   ↓
 合并原因相同的发现，最多展示三张卡片
 ```
@@ -40,7 +40,7 @@ AI 编程助手改完代码后，Aftermess 只指出“它说的”和“实际�
 
 ## 当前状态与运行方式
 
-**V1 开发中，目前只支持 Python 仓库。** 输出归一化和比较模块尚未完成。可以安装并查看命令帮助，实际审查遇到需要比较的结果时会停在 `NotImplementedError`。
+**V1 开发中，目前只支持 Python 仓库。** 审查会返回卡片和诊断记录。卡片附带过滤原因，报告单独列出不稳定的探测和无法比较的结果。比较规则和样例见[离线比较指南](docs/compare_guide.md)。
 
 ### 安装
 
@@ -68,3 +68,20 @@ $explanation = Read-Host '改动说明原文'
 ```
 
 要检查其他提交，把 `HEAD~1` 和 `HEAD` 分别换成改动前、改动后的提交号。
+
+### 回归和离线复查
+
+完整回归需要本地的 `validation/cases/` 案例及对应仓库。回归先选卡，再读每个案例的 `verdict.yaml` 评分。案例和原始输出不随源码分发。
+
+```powershell
+.\.venv\Scripts\python.exe -m aftermess regression
+```
+
+只改比较或打分时，可以复用先前用 `regression --plan-only` 保存的完整报告。以下命令不读接口配置，不调用接口，也不执行被测代码。
+
+```powershell
+$plan = Read-Host '本地原始探测报告的路径'
+.\.venv\Scripts\python.exe -m aftermess regression --from-plan "$plan"
+```
+
+`score.hits` 把强卡编号对应到实际探测，`misses` 和 `false_positives` 分别列出漏掉的强卡和未匹配的卡片。匹配会检查函数、输入形态和两版输出，同义输入可能需要人工复核。

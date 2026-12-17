@@ -6,12 +6,26 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import adapters, cards, claims, context, generate, model, mutate, runner
+from . import adapters, cards, claims, context, evidence, generate, model, mutate, runner
 from . import compare as comparison
 from . import normalize as normalization
 from .schema import Card, Claim, Context, Finding, Pair, Plan, Probe
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Diagnostics:
+    """Evidence for the reviewer, including probes that never became cards."""
+
+    issues: list[dict] = field(default_factory=list)
+    normalization: list[dict] = field(default_factory=list)
+    unavailable: list[dict] = field(default_factory=list)
+    unstable: list[dict] = field(default_factory=list)
+    candidates: list[dict] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {k: v for k, v in vars(self).items() if v}
 
 
 @dataclass(frozen=True)
@@ -75,6 +89,7 @@ def audit(
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
     plan_only: bool = False,
+    diagnostics: Diagnostics | None = None,
 ) -> list[Card] | PlanReport:
     """Run both revisions, then return raw evidence or review the stable observations."""
     ctx = context.collect(repo, old, new)
@@ -85,9 +100,14 @@ def audit(
     extracted, fields = claims.extract_with_fields(
         explanation, ctx, provider=provider, cache_dir=cache_dir
     )
-    issues = []
+    issues = diagnostics.issues if diagnostics is not None else []
+    collect_issues = plan_only or diagnostics is not None
     plans = generate.plan(
-        extracted, ctx, provider=provider, cache_dir=cache_dir, issues=issues if plan_only else None
+        extracted,
+        ctx,
+        provider=provider,
+        cache_dir=cache_dir,
+        issues=issues if collect_issues else None,
     )
     probes = []
     with TemporaryDirectory(prefix="probes-") as folder:
@@ -97,7 +117,7 @@ def audit(
                 try:
                     script = adapters.render(probe, ctx)
                 except ValueError as exc:
-                    if not plan_only:
+                    if not collect_issues:
                         raise
                     issues.append({"stage": "render", "error": str(exc), "probe": asdict(probe)})
                     continue
@@ -115,15 +135,94 @@ def audit(
     if plan_only:
         return _report(ctx, extracted, fields, plans, probes, pairs, issues)
 
+    functions = {t.id: f"{(t.new or t.old).file}:{t.function}" for t in ctx.targets}
+    return review(
+        [p for _, p in probes],
+        pairs,
+        functions,
+        extracted,
+        fields,
+        normalize=normalize,
+        compare=compare,
+        diagnostics=diagnostics,
+    )
+
+
+def review(
+    probes: list[Probe],
+    pairs: list[Pair],
+    functions: dict[str, str],
+    extracted: list[Claim],
+    fields: tuple[str, ...],
+    *,
+    normalize: Callable = normalization.normalize,
+    compare: Callable = comparison.compare,
+    diagnostics: Diagnostics | None = None,
+) -> list[Card]:
+    """Apply the same comparison and selection to fresh and previously recorded runs."""
+    log = diagnostics if diagnostics is not None else Diagnostics()
     promises = {c.id: c for c in extracted}
-    findings = []
-    for (_, probe), pair in zip(probes, pairs, strict=True):
+    reviews = []
+    for probe, pair in zip(probes, pairs, strict=True):
+        function = functions[probe.plan.target]
+        entry = {"probe": pair.name, "function": function}
         if not pair.stable or pair.observed in ("unstable", "timeout"):
+            if not pair.stable or pair.observed == "unstable":
+                log.unstable.append({**entry, "reason": "不稳定", "old": pair.old, "new": pair.new})
+            else:
+                log.unavailable.append({**entry, "reason": "超时"})
             continue
         claim = promises.get(probe.plan.claim_id)
-        normalized = normalize(pair, claim, announced_fields=fields)
-        if normalized is not None:
-            result = compare(claim, probe, normalized)
-            if result is not None:
-                findings.append(result)
-    return cards.select(findings, ctx=ctx)
+        if probe.plan.claim_id and claim is None:
+            raise ValueError("Unknown claim for probe")
+        reasons = []
+        if normalize is normalization.normalize:
+            if len(pair.old) != 2 or len(pair.new) != 2:
+                raise ValueError("Expected two runs per revision")
+            # A sequence may also represent independent calls with meaningful boundaries.
+            channel = function.rpartition(":")[2].casefold()
+            stream = any(word in channel for word in ("stream", "chunk", "feed"))
+            normalized = normalize(
+                pair,
+                claim,
+                announced_fields=fields,
+                function=function,
+                stream=stream,
+                reasons=reasons,
+            )
+        else:
+            normalized = normalize(pair, claim, announced_fields=fields)
+        if normalized is None:
+            reason = reasons[0] if reasons else "无可比结果"
+            if reason == "不稳定":
+                log.unstable.append({**entry, "reason": reason, "old": pair.old, "new": pair.new})
+            else:
+                log.unavailable.append({**entry, "reason": reason})
+            if reason == "旧版没有该函数":
+                log.normalization.append({**entry, "reasons": reasons})
+            continue
+        if reasons:
+            log.normalization.append({**entry, "reasons": reasons})
+        finding = compare(claim, probe, normalized)
+        reviews.append(evidence.Review(probe, claim, normalized, finding))
+    ranked = list(evidence.assess(reviews))
+    selected = cards.select([f for f in ranked if f.priority], functions=functions)
+    chosen = {c.finding.evidence.name for c in selected}
+    for f in ranked:
+        name = f.evidence.name
+        log.candidates.append(
+            {
+                "probe": name,
+                "function": functions[f.probe.plan.target],
+                "kind": f.kind,
+                "cause": f.cause,
+                "support": f.support,
+                "priority": f.priority,
+                "status": "出卡"
+                if name in chosen
+                else "合并或排序未入选"
+                if f.priority
+                else "证据不足",
+            }
+        )
+    return selected

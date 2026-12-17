@@ -1,0 +1,106 @@
+"""The same input batch should support the same cards, regardless of labels."""
+
+from dataclasses import replace
+
+from aftermess import pipeline
+from aftermess.schema import Check, Claim, Mutation, Pair, Plan, Probe
+
+
+def result(name, a, b, exc=None):
+    old = dict(stdout=a, exception=None, message=None, exit_code=0, timeout=False)
+    new = {**old, "stdout": b, "exception": exc, "exit_code": int(bool(exc))}
+    return Pair(name, [old] * 2, [new] * 2, True, "changed", False, "", "")
+
+
+def test_a_stable_but_failed_fix_gets_a_control_and_an_already_passing_one_does_not():
+    claim = Claim("k", "Independent items are accepted.", "fix", "x", "items", "accepted")
+    seed = Plan("x", claim_id="k", args=["one"], check=Check("equals", "accepted"))
+    probes = [Probe(seed, [x], {}) for x in ("one", "two", "three")]
+    rows = [
+        result("a", "bad", "accepted"),
+        result("b", "bad", "bad"),
+        result("c", "accepted", "accepted"),
+    ]
+    log = pipeline.Diagnostics()
+    (card,) = pipeline.review(probes, rows, {"x": "a.py:accept"}, [claim], (), diagnostics=log)
+    assert card.finding.evidence.name == "b" and card.finding.kind == "not_fixed"
+    assert card.finding.support.endswith("a")
+    assert [c["status"] for c in log.candidates] == ["出卡", "证据不足"]
+
+
+def test_promised_indicator_does_not_hide_lost_details():
+    c = Claim("a", "Show a warning symbol.", "fix", "f", "notice", "warning")
+    marker = Plan("f", claim_id="a", observe="stdout", check=Check("contains", "!"))
+    p = Probe(marker, ["notify", "line one\nline two"], {})
+    (card,) = pipeline.review(
+        [p], [result("warn", "line one\nline two", "! line one")], {"f": "m.py:write"}, [c], ()
+    )
+    assert card.finding.kind == "side_effect"
+    assert "部分" in card.finding.cause
+
+
+def test_low_quality_checks_stay_visible_in_diagnostics():
+    c = Claim("x", "Keep identifiers.", "fix", "f", "items", "preserve")
+    seed = Plan("f", claim_id="x", args=["x"], check=Check("equals", "x"))
+    mutated = Probe(seed, ['"x"'], {}, Mutation("args[0]", "quote"))
+    missing = Probe(replace(seed, check=Check("no_error")), ["y"], {})
+    broken = result("b", "ready", "", "AttributeError")
+    broken.new[0]["message"] = "'types.SimpleNamespace' object has no attribute 'thing'"
+    log = pipeline.Diagnostics()
+    assert not pipeline.review(
+        [mutated, missing],
+        [result("a", "wrong", "wrong"), broken],
+        {"f": "m.py:read"},
+        [c],
+        (),
+        diagnostics=log,
+    )
+    assert all(item["status"] == "证据不足" for item in log.candidates)
+    assert len(log.candidates) == 2
+
+
+def test_unrelated_ordinary_inputs_can_yield_three_independent_cards():
+    items = [Probe(Plan(t), ["input"], {}) for t in "abc"]
+    cards = pipeline.review(
+        items, [result(t, "1", "2") for t in "abc"], {t: "m.py:" + t for t in "abc"}, [], ()
+    )
+    assert len(cards) == 3
+
+
+def test_claim_coverage_is_specific_to_call_or_edit_not_the_whole_function():
+    claim = Claim("k", "Prefix successful replies.", "fix", "f", "success", "prefix")
+    seed = Plan("f", claim_id="k", check=Check("contains", "OK: "))
+    items = [
+        Probe(seed, ["a"], {}),
+        Probe(Plan("f"), ["b"], {}),
+        Probe(Plan("f"), ["c"], {}),
+    ]
+    rows = [
+        result("a", "first", "OK: first"),
+        result("b", "next", "OK: next"),
+        result("c", "failed", "unknown"),
+    ]
+    log = pipeline.Diagnostics()
+    (card,) = pipeline.review(items, rows, {"f": "m.py:reply"}, [claim], (), diagnostics=log)
+    assert card.finding.evidence.name == "c"
+    assert log.candidates[0]["status"] == "证据不足"
+
+
+def test_two_failed_synthetic_calls_need_support_but_an_existing_call_is_evidence():
+    pair = result("a", "", "", "LookupError")
+    pair.old[0].update(exception="FileNotFoundError", exit_code=1)
+    log = pipeline.Diagnostics()
+    q = Probe(Plan("t"), [], {})
+    assert not pipeline.review([q], [pair], {"t": "m.py:load"}, [], (), diagnostics=log)
+    assert log.candidates[0]["kind"] == "side_effect"
+    replay = Probe(Plan("t", origin="replay:unchanged:main.py:10"), [], {})
+    assert pipeline.review([replay], [pair], {"t": "m.py:load"}, [], ())
+
+
+def test_a_sequence_alone_does_not_establish_stream_semantics():
+    probe = Probe(Plan("t", adapter="sequence"), [{"args": ["aa"]}, {"args": ["b"]}], {})
+    data = result("a", '["aa", "b"]', '["a", "ab"]')
+    assert pipeline.review([probe], [data], {"t": "m.py:process"}, [], ())
+    log = pipeline.Diagnostics()
+    assert not pipeline.review([probe], [data], {"t": "m.py:Stream.feed"}, [], (), diagnostics=log)
+    assert log.normalization[0]["reasons"] == ["流式分块边界"]

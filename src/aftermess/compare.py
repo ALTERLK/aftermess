@@ -1,12 +1,105 @@
-"""Interface for checking the contents of an observation pair."""
+"""Compare observed contents with an executable check and the original promise."""
 
-from .schema import Claim, Finding, Pair, Probe
+from .normalize import NormalizedPair, unavailable, value
+from .runner import outcome
+from .schema import Check, Claim, Finding, Observation, Pair, Probe
+
+
+def _equal(actual, expected):
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _equal(actual[k], v) for k, v in expected.items()
+        )
+    if isinstance(expected, (list, tuple)):
+        return len(actual) == len(expected) and all(
+            _equal(a, b) for a, b in zip(actual, expected, strict=True)
+        )
+    return actual == expected
+
+
+def _contains(actual, expected, text):
+    if isinstance(expected, str):
+        if isinstance(actual, str):
+            return expected in actual
+        return expected in text
+    if isinstance(actual, (tuple, list)):
+        return any(_equal(a, expected) for a in actual)
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        return all(k in actual and _equal(actual[k], v) for k, v in expected.items())
+    return _equal(actual, expected)
+
+
+def passes(check: Check, run: Observation, old: Observation) -> bool:
+    """An exception is not successful evidence for a negative substring test."""
+    if check.op == "unchanged":
+        return outcome(run) == outcome(old)
+    if outcome(run)[0] != "stdout":
+        return False
+    if check.op == "no_error":
+        return True
+    text = run["stdout"]
+    actual = value(text)
+    if check.op == "equals":
+        return _equal(actual, check.value)
+    if check.op in {"contains", "not_contains"}:
+        return _contains(actual, check.value, text) == (check.op == "contains")
+    raise ValueError(f"Unknown check: {check.op}")
+
+
+def lost_text(probe: Probe, pair: Pair) -> str:
+    """A promised presentation change can also discard previously visible input."""
+    if probe.plan.observe != "stdout" or pair.new[0]["exit_code"]:
+        return ""
+    before, after = (value(r[0]["stdout"]) for r in (pair.old, pair.new))
+    if not isinstance(before, str) or not isinstance(after, str):
+        return ""
+    for data in (*probe.args, *probe.kwargs.values()):
+        if not isinstance(data, str):
+            continue
+        lines = [s.strip() for s in data.splitlines() if s.strip()]
+        visible = [s for s in lines if s in before]
+        missing = [s for s in visible if s not in after]
+        if missing:
+            return "部分输入行不再显示" if len(missing) < len(visible) else "输入内容不再显示"
+    return ""
 
 
 def compare(claim: Claim | None, probe: Probe, pair: Pair) -> Finding | None:
-    """Return one finding with its supporting input and outputs, or None.
-
-    Supply a concrete probe, its normalized pair and the relevant claim.
-    For ordinary usage without an explicit claim, call compare(None, probe, pair).
-    """
-    raise NotImplementedError("这一步由 Everett 来写")
+    """Check both stable versions, including an unchanged result on a promised fix."""
+    if unavailable(pair, getattr(pair, "function", "") or probe.plan.target or ""):
+        return None
+    if claim is not None and probe.plan.claim_id != claim.id:
+        raise ValueError("Probe and claim do not match")
+    old, new = pair.old[0], pair.new[0]
+    changed = outcome(old) != outcome(new)
+    check = probe.plan.check
+    if claim and claim.kind == "fix":
+        # A declared field can itself be the subject of the check. Inspect it
+        # before treating its removal during normalization as a failed fix.
+        if (
+            check
+            and isinstance(pair, NormalizedPair)
+            and pair.removed_fields
+            and check.op in {"contains", "equals"}
+            and not passes(check, pair.original.old[0], pair.original.old[0])
+            and passes(check, pair.original.new[0], pair.original.old[0])
+        ):
+            if changed:
+                return Finding("side_effect", probe, pair, claim, "新增字段之外的内容发生变化")
+            return None
+        if check and not passes(check, new, old):
+            return Finding("not_fixed", probe, pair, claim, "新版未通过承诺检查")
+        if not changed and (not check or check.op != "unchanged"):
+            return Finding("not_fixed", probe, pair, claim, "修复前后结果相同")
+        loss = lost_text(probe, pair)
+        if changed and loss:
+            return Finding("side_effect", probe, pair, claim, loss)
+        return None
+    if not changed:
+        return None
+    reason = lost_text(probe, pair)
+    if not reason and claim:
+        reason = "声明保持不变的结果发生变化"
+    return Finding("side_effect", probe, pair, claim, reason)
