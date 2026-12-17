@@ -10,11 +10,17 @@ import http.client
 import json
 import os
 from collections.abc import Callable
+from importlib.resources import files
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 Provider = Callable[[str, str, dict], dict]
+DEFAULT_CACHE_DIR = Path(".local/model-cache")
+
+
+def prompt(name: str) -> str:
+    return files("aftermess").joinpath("prompts", name + ".txt").read_text(encoding="utf-8")
 
 
 def _setting(name: str) -> str:
@@ -78,7 +84,7 @@ def request_json(
     payload: dict,
     *,
     provider: Provider | None = None,
-    cache_dir: Path = Path(".local/model-cache"),
+    cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> dict:
     """Return a JSON object. An injected provider accepts endpoint, key and request body.
 

@@ -100,3 +100,38 @@ def single(prepared):
     prepared.probes({"probe.py": "print(1)"})
     prepared.sheet()
     return prepared
+
+
+@pytest.fixture
+def offline(monkeypatch, tmp_path):
+    """Supply queued responses and isolated caches. Unexpected requests fail locally."""
+    from unittest.mock import Mock
+
+    from aftermess import model
+
+    monkeypatch.setenv("AFTERMESS_BASE_URL", "https://offline.invalid/v1")
+    monkeypatch.setenv("AFTERMESS_MODEL", "offline")
+    monkeypatch.setenv("AFTERMESS_API_KEY", "placeholder")
+    monkeypatch.setattr(model, "_post", Mock(side_effect=AssertionError("network disabled")))
+
+    def configure(*answers):
+        responses = [
+            {"choices": [{"message": {"content": json.dumps(answer)}}]} for answer in answers
+        ]
+        fake = Mock(side_effect=responses)
+        return {"provider": fake, "cache_dir": tmp_path / "isolated-cache"}
+
+    return configure
+
+
+@pytest.fixture
+def review_context():
+    from aftermess.schema import CallSite, Context, Definition, Target
+
+    before = Definition("src/example.py", 1, "clean(x)", "def clean(x): return x")
+    after = Definition("src/example.py", 2, "clean(x)", "def clean(x): return x.strip()")
+    call = CallSite("old", "src/use.py", 3, "clean('a')")
+    test = CallSite("new", "tests/test_clean.py", 8, "clean(' b ')")
+    return Context(
+        "old", "new", "unrelated patch", (Target("t1", "clean", before, after, (call,), (test,)),)
+    )

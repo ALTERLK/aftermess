@@ -6,20 +6,22 @@ requires-python = ">=3.12"
 name = "aftermess"
 version = "0.0.0"
 source = { editable = "." }
+dependencies = [
+    { name = "pyyaml" },
+]
 
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
-    { name = "pyyaml" },
     { name = "ruff" },
 ]
 
 [package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6.0.5" }]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8,<10" },
-    { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "ruff", specifier = ">=0.12,<1" },
 ]
 
