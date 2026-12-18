@@ -3,7 +3,7 @@
 import ast
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .runner import outcome
 from .schema import Claim, Observation, Pair
@@ -39,18 +39,53 @@ class _Numbers(ast.NodeTransformer):
         return ast.Constant(float("nan")) if node.id == "nan" else node
 
 
-def _lf(text):
-    return text.replace("\r\n", "\n")
+# Restrict substitutions to generated path components and object representations.
+_VOLATILE = re.compile(
+    r"(?P<address>(?<= at )0x[0-9a-f]+(?=>))"
+    r"|(?P<tree>(?<=[\\/])(?:old|new)-[a-z0-9_]{8}(?=[\\/]))"
+    r"|(?P<temp>(?<=[\\/])(?:tmp|temp|probes-)[a-z0-9_-]{6,}(?=[\\/]|$|[\s'\"\\)]))",
+    re.I,
+)
 
 
-def _lines(data):
+def _clean_text(text, notes):
+    def mask(match):
+        name = match.lastgroup
+        if name == "address":
+            notes.append("内存地址")
+            return "<address>"
+        if name == "temp" and not re.search(
+            r"(?:^|[\\/])(?:tmp|temp|T|tmp-tests)[\\/]$", text[: match.start()], re.I
+        ):
+            return match[0]
+        notes.append("临时路径")
+        return "<worktree>" if name == "tree" else "<tmp>"
+
+    if "\r\n" in text:
+        notes.append("CRLF 换行")
+        text = text.replace("\r\n", "\n")
+    return _VOLATILE.sub(mask, text)
+
+
+def _lines(data, notes):
     if isinstance(data, str):
-        return _lf(data)
+        return _clean_text(data, notes)
     if isinstance(data, dict):
-        return {k: _lines(v) for k, v in data.items()}
+        return {k: _lines(v, notes) for k, v in data.items()}
     if isinstance(data, (tuple, list)):
-        return type(data)(_lines(v) for v in data)
+        return type(data)(_lines(v, notes) for v in data)
     return data
+
+
+def _clean(run, notes):
+    text = run["stdout"]
+    msg = _clean_text(run["message"], notes) if run["message"] else run["message"]
+    if "\\r\\n" in text or _VOLATILE.search(text):
+        raw = value(text)
+        fixed = _lines(raw, notes)
+        if repr(fixed) != repr(raw):
+            text = _render(fixed, text) if not isinstance(raw, str) or raw != text else fixed
+    return {**run, "stdout": _clean_text(text, notes), "message": msg}
 
 
 def _remove_added(old, new, fields, removed, path=()):
@@ -161,6 +196,18 @@ def _failure_reason(kind: str, message: str) -> str:
         message,
     ):
         return "调用签名不匹配"
+    if kind == "AttributeError" and re.search(
+        r"'(?:types\.)?(?:SimpleNamespace|str|int|dict|list|NoneType|float|bool|tuple|bytes|set)' object has no attribute\b",
+        message,
+    ):
+        return "调用类型不匹配"
+    if kind == "TypeError" and re.search(
+        r"unsupported operand type|indices must be integers|is not (?:subscriptable|iterable|callable)"
+        r"|expected (?:str|bytes|int|float|list|dict|a path|a string)\b.*\b(?:got|not)\b"
+        r"|must be (?:str|bytes|int|float|list|dict|a string)\b.*\bnot\b",
+        message,
+    ):
+        return "调用类型不匹配"
     if (
         re.search(r"Missing(?:APIKey|Credential|Config|Setting|Environment|Token)", kind, re.I)
         or kind == "KeyError"
@@ -186,6 +233,8 @@ def unavailable(pair: Pair, function: str = "") -> str:
     if pair.old and pair.new and pair.observed != "timeout":
         runs = pair.old + pair.new
         categories = {environment_error(r) for r in runs}
+        if all(r["exception"] == "TypeError" for r in runs) and categories != {"调用签名不匹配"}:
+            return "无法评估：调用类型不匹配"
         if len(categories) == 1 and "" not in categories and not any(r["timeout"] for r in runs):
             return "无法评估：" + categories.pop()
     for side, runs in (("旧版", pair.old), ("新版", pair.new)):
@@ -230,26 +279,14 @@ def normalize(
 ) -> NormalizedPair | None:
     """Keep raw observations intact and expose reasons even for discarded pairs."""
     notes = []
-    skip = unavailable(pair, function or (claim.target if claim else ""))
+    old, new = [_clean(r, notes) for r in pair.old], [_clean(r, notes) for r in pair.new]
+    cleaned = replace(pair, old=old, new=new)
+    skip = unavailable(cleaned, function or (claim.target if claim else ""))
     if skip:
         if reasons is not None:
             reasons.append(skip)
         return None
 
-    def clean(run):
-        text = _lf(run["stdout"])
-        msg = _lf(run["message"]) if run["message"] else run["message"]
-        if text != run["stdout"] or msg != run["message"]:
-            notes.append("CRLF 换行")
-        if "\\r\\n" in text:
-            raw = value(text)
-            fixed = _lines(raw)
-            if repr(fixed) != repr(raw):
-                notes.append("CRLF 换行")
-                text = _render(fixed, text)
-        return {**run, "stdout": text, "message": msg}
-
-    old, new = [clean(r) for r in pair.old], [clean(r) for r in pair.new]
     removed_fields = set()
     if outcome(old[0])[0] == outcome(new[0])[0] == "stdout":
         for a, b in zip(old, new, strict=True):

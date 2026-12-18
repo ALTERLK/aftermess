@@ -291,7 +291,9 @@ def review(
         finding = compare(claim, probe, normalized)
         reviews.append(evidence.Review(probe, claim, normalized, finding))
     ranked = list(evidence.assess(reviews))
-    selected = cards.select([f for f in ranked if f.priority], functions=functions)
+    selected = cards.select(
+        [f for f in ranked if f.priority >= evidence.MIN_PRIORITY], functions=functions
+    )
     chosen = {c.finding.evidence.name for c in selected}
     for f in ranked:
         name = f.evidence.name
@@ -306,6 +308,8 @@ def review(
                 "status": "出卡"
                 if name in chosen
                 else "合并或排序未入选"
+                if f.priority >= evidence.MIN_PRIORITY
+                else "低于出卡门槛"
                 if f.priority
                 else "证据不足",
             }

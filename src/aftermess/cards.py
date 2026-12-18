@@ -5,6 +5,7 @@ from dataclasses import asdict
 
 from .compare import _failed_entry
 from .normalize import value
+from .quality import call_name
 from .schema import Card, Context, Finding
 
 
@@ -26,39 +27,9 @@ def _input(finding: Finding) -> dict:
     }
 
 
-def _call_name(finding: Finding) -> tuple:
-    """A dispatcher may use a single method to expose several named operations."""
-    q = finding.probe
-    names = []
-    if q.plan.entry:
-        names.append(q.plan.entry)
-    steps = (
-        q.args
-        if q.plan.adapter in {"sequence", "scenario", "http"}
-        else [{"args": q.args, "kwargs": q.kwargs}]
-    )
-    for step in steps:
-        if not isinstance(step, dict):
-            continue
-        args = step.get("args", [])
-        method = step.get("method")
-        if isinstance(method, str):
-            names.append((method, step.get("path", "").partition("?")[0]))
-        if len(args) >= 2 and isinstance(args[0], str) and args[0].isidentifier():
-            names.append(args[0])
-        for name, v in step.get("kwargs", {}).items():
-            if (
-                name in {"name", "operation", "method", "command", "action"}
-                and isinstance(v, str)
-                and v.isidentifier()
-            ):
-                names.append((name, v))
-    return tuple(dict.fromkeys(names))
-
-
 def _cause(finding: Finding, function: str = "") -> tuple:
     # Local aliases can resolve to the same function after a rename.
-    call = _call_name(finding)
+    call = call_name(finding.probe)
     group = (finding.kind, function or finding.probe.plan.target, call)
     if finding.group:
         return (*group, *finding.group)
@@ -85,6 +56,7 @@ def _priority(finding: Finding) -> tuple:
     )
     text = json.dumps(_input(finding), ensure_ascii=False, sort_keys=True)
     return (
+        finding.presentation,
         -finding.priority,
         finding.claim is None,
         not returns,
@@ -111,13 +83,15 @@ def select(
             names[target.id] = f"{definition.file}:{target.function}"
     selected = []
     seen = set()
+    has_presentation = False
     for finding in sorted(findings, key=_priority):
         if len(selected) >= min(3, limit):
             break
         cause = _cause(finding, names.get(finding.probe.plan.target, ""))
-        if cause in seen:
+        if cause in seen or (finding.presentation and has_presentation):
             continue
         seen.add(cause)
+        has_presentation |= finding.presentation
         target = finding.probe.plan.target
         description = "修复未覆盖" if finding.kind == "not_fixed" else "未说明的副作用"
         if finding.cause:

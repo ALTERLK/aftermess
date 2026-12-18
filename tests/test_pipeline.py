@@ -72,8 +72,12 @@ def test_real_runner_with_fake_review_and_cached_requests(box, offline):
         {"plans": [{"target": "t1", "args": [" x "]}, {"target": "t1", "args": ["y"]}]},
     )
 
+    log = pipeline.Diagnostics()
+    seen = []
+
     def first_only(claim, probe, pair):
         if probe.args == [" x "]:
+            seen.append(pair)
             return Finding("side_effect", probe, pair, None, "test")
         return None
 
@@ -84,10 +88,13 @@ def test_real_runner_with_fake_review_and_cached_requests(box, offline):
         "No promises.",
         normalize=lambda p, c, **kw: p,
         compare=first_only,
+        diagnostics=log,
         **opts,
     )
-    assert len(result) == 1
-    pair = result[0].finding.evidence
+    assert not result
+    (candidate,) = log.candidates
+    assert candidate["status"] == "低于出卡门槛"
+    (pair,) = seen
     assert pair.old[0]["stdout"].strip() == '" x "' and pair.new[0]["stdout"].strip() == '"x"'
     assert pair.stable and pair.observed == "changed"
     assert opts["provider"].call_count == 2

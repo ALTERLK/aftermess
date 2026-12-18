@@ -1,0 +1,155 @@
+"""Checks on the evidence, independent of which behavior was promised."""
+
+import json
+import re
+
+from .normalize import environment_error, value
+from .schema import Probe
+
+
+def invalid_call(run):
+    return environment_error(run) in {
+        "调用签名不匹配",
+        "调用类型不匹配",
+        "外部响应配置不足",
+    } or (
+        run["exception"] == "ImportError"
+        and run["message"] == "Target unavailable in this revision"
+    )
+
+
+def _empty(item):
+    if isinstance(item, (list, dict)):
+        return not item or any(
+            _empty(v) for v in (item.values() if isinstance(item, dict) else item)
+        )
+    return item is None or isinstance(item, str) and not item.strip()
+
+
+def weak_input(probe: Probe, old, new):
+    """A validation error alone doesn't establish that a malformed request is useful."""
+    if invalid_call(old) or invalid_call(new):
+        return "调用参数不匹配或模拟对象缺少属性"
+    if new["exception"] in {"ValidationError", "ValueError", "ArgumentError", "TypeError"}:
+        supplied = (*probe.args, *probe.kwargs.values(), *probe.plan.env.values())
+        if any(_empty(x) for x in supplied):
+            return "空值触发校验，缺少契约内输入的证据"
+    return ""
+
+
+def _shape(arg):
+    """Distinguish literal text, serialized structures and structured arguments."""
+    if isinstance(arg, str) and arg.lstrip().startswith(("{", "[")):
+        try:
+            return "json", _shape(json.loads(arg))
+        except (ValueError, RecursionError):
+            pass
+    if isinstance(arg, dict):
+        return tuple(sorted((k, _shape(v)) for k, v in arg.items()))
+    if isinstance(arg, list):
+        return ("list", tuple(_shape(v) for v in arg))
+    return type(arg).__name__
+
+
+def _inputs(probe):
+    if probe.plan.adapter == "http" and probe.plan.watch:
+        # Projection of the response does not affect the downstream calls observed.
+        return [
+            {k: v for k, v in step.items() if k != "select"} for step in probe.args
+        ], probe.kwargs
+    return probe.args, probe.kwargs
+
+
+def call_name(q: Probe) -> tuple:
+    """A dispatcher may use a single method to expose several named operations."""
+    names = []
+    if q.plan.entry:
+        names.append(q.plan.entry)
+    steps = (
+        q.args
+        if q.plan.adapter in {"sequence", "scenario", "http"}
+        else [{"args": q.args, "kwargs": q.kwargs}]
+    )
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        args = step.get("args", [])
+        method = step.get("method")
+        if isinstance(method, str):
+            names.append((method, step.get("path", "").partition("?")[0]))
+        if len(args) >= 2 and isinstance(args[0], str) and args[0].isidentifier():
+            names.append(args[0])
+        for name, v in step.get("kwargs", {}).items():
+            if (
+                name in {"name", "operation", "method", "command", "action"}
+                and isinstance(v, str)
+                and v.isidentifier()
+            ):
+                names.append((name, v))
+    return tuple(dict.fromkeys(names))
+
+
+def channel(probe: Probe):
+    """A control needs the same entry, operation, environment and check."""
+    plan = probe.plan
+    args, kwargs = _inputs(probe)
+    operations = []
+    if plan.adapter in {"scenario", "sequence", "http"}:
+        for step in args:
+            if isinstance(step, dict):
+                operations.append(
+                    (step.get("op"), step.get("method"), step.get("path"), step.get("repeat", 1))
+                )
+    return (
+        plan.target,
+        plan.claim_id,
+        plan.adapter,
+        plan.observe,
+        call_name(probe),
+        (plan.check.op, json.dumps(plan.check.value, sort_keys=True)) if plan.check else None,
+        json.dumps(
+            [plan.entry, plan.env, plan.receiver, plan.watch, plan.stubs, operations],
+            sort_keys=True,
+        ),
+        _shape(args),
+        _shape(kwargs),
+    )
+
+
+def independent(probe, other):
+    return json.dumps(_inputs(probe), sort_keys=True) != json.dumps(_inputs(other), sort_keys=True)
+
+
+def _presentation(data):
+    if isinstance(data, dict):
+        return {
+            k: _presentation(v)
+            if k not in {"message", "detail", "description", "stderr", "stdout"}
+            or not isinstance(v, str)
+            else _words(v)
+            for k, v in data.items()
+        }
+    if isinstance(data, list):
+        return [_presentation(v) for v in data]
+    return data
+
+
+def _words(text):
+    return re.findall(r"[-+]?\d+(?:\.\d+)?|https?://\S+", text)
+
+
+def presentation_only(probe, pair):
+    """Preserve any distinct data, status, numeric value, or lost input as evidence."""
+    old, new = pair.old[0], pair.new[0]
+    if old == new or old["exception"] or new["exception"] or old["exit_code"] != new["exit_code"]:
+        return False
+    left, right = value(old["stdout"]), value(new["stdout"])
+    if isinstance(left, str) and isinstance(right, str):
+        plain = r"[\s│─┌└┐┘╭╮╯╰═║╔╗╚╝+*|=-]+"
+        return (
+            re.sub(plain, " ", left).strip() == re.sub(plain, " ", right).strip()
+            or probe.plan.observe == "stdout"
+            and _words(left) == _words(right)
+            and bool(left) == bool(right)
+        )
+    return type(left) is type(right) and _presentation(left) == _presentation(right)

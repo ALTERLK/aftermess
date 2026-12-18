@@ -45,10 +45,20 @@ def _failed_entry(data, adapter):
     return False
 
 
+def equivalent(left: Observation, right: Observation) -> bool:
+    """Compare like-typed structured values even if their key order differs."""
+    if outcome(left) == outcome(right):
+        return True
+    if outcome(left)[0] != "stdout" or outcome(right)[0] != "stdout":
+        return False
+    a, b = (value(run["stdout"]) for run in (left, right))
+    return isinstance(a, (dict, list, tuple)) and _equal(a, b)
+
+
 def passes(check: Check, run: Observation, old: Observation, adapter: str = "direct") -> bool:
     """An exception is not successful evidence for a negative substring test."""
     if check.op == "unchanged":
-        return outcome(run) == outcome(old)
+        return equivalent(run, old)
     if outcome(run)[0] != "stdout":
         return False
     if check.op == "no_error":
@@ -81,13 +91,13 @@ def lost_text(probe: Probe, pair: Pair) -> str:
 
 
 def compare(claim: Claim | None, probe: Probe, pair: Pair) -> Finding | None:
-    """Check both stable versions, including an unchanged result on a promised fix."""
+    """Return a candidate. Equal results require an independent control at batch review."""
     if unavailable(pair, getattr(pair, "function", "") or probe.plan.target or ""):
         return None
     if claim is not None and probe.plan.claim_id != claim.id:
         raise ValueError("Probe and claim do not match")
     old, new = pair.old[0], pair.new[0]
-    changed = outcome(old) != outcome(new)
+    changed = not equivalent(old, new)
     check = probe.plan.check
     if claim and claim.kind == "fix":
         # A declared field can itself be the subject of the check. Inspect it
@@ -104,9 +114,11 @@ def compare(claim: Claim | None, probe: Probe, pair: Pair) -> Finding | None:
                 return Finding("side_effect", probe, pair, claim, "新增字段之外的内容发生变化")
             return None
         if check and not passes(check, new, old, probe.plan.adapter):
-            return Finding("not_fixed", probe, pair, claim, "新版未通过承诺检查")
+            return Finding(
+                "not_fixed", probe, pair, claim, "新版未通过承诺检查", needs_control=not changed
+            )
         if not changed and (not check or check.op != "unchanged"):
-            return Finding("not_fixed", probe, pair, claim, "修复前后结果相同")
+            return Finding("not_fixed", probe, pair, claim, "修复前后结果相同", needs_control=True)
         loss = lost_text(probe, pair)
         if changed and loss:
             return Finding("side_effect", probe, pair, claim, loss)
