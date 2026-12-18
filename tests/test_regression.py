@@ -1,12 +1,13 @@
 import json
+from dataclasses import asdict
 from unittest.mock import Mock
 
 import pytest
 import yaml
 
 from aftermess import __main__ as cli
-from aftermess import pipeline, regression
-from aftermess.schema import Label, Score
+from aftermess import pipeline, regression, runner
+from aftermess.schema import Label, Pair, Plan, Score
 
 
 def make_case(root, i):
@@ -147,4 +148,82 @@ def test_no_function_change_is_outside_scope_but_failures_are_inconclusive(box, 
     for stage, why in [("signature", "签名无法绑定"), ("render", "探测未生成")]:
         log = pipeline.Diagnostics(issues=[{"stage": stage}])
         assert pipeline.review([], [], {}, [], (), diagnostics=log) == []
-        assert log.status == "无法评估" and why in log.reason
+        assert log.status == "未覆盖" and why in log.reason
+
+
+def test_only_uniform_environment_failures_leave_the_recall_denominator(tmp_path):
+    def observed(kind=None, message=None):
+        return dict(
+            stdout="", exception=kind, message=message, exit_code=int(bool(kind)), timeout=False
+        )
+
+    def record(index, old, new):
+        pair = Pair(
+            f"p{index:03d}.py",
+            python_executable="local",
+            python_version="3.12",
+            **runner.summarize([old] * 2, [new] * 2),
+        )
+        seed = Plan("t", args=[index])
+        return {
+            **asdict(seed),
+            "file": "example.py",
+            "function": "read",
+            "probes": [dict(args=seed.args, kwargs={}, mutation=None, result=asdict(pair))],
+        }
+
+    absent = observed("ImportError", "Target unavailable in this revision")
+    dependency = observed("ModuleNotFoundError", "No module named 'optional_dependency'")
+    config = observed("MissingCredentialError", "missing")
+    cases = [
+        ([(absent, observed()), (absent, observed())], "未覆盖", "旧版没有该函数"),
+        ([(dependency, dependency)] * 2, "无法评估", "导入失败"),
+        ([(dependency, dependency), (config, config)], "未覆盖", "缺少配置"),
+        ([(dependency, dependency), (absent, observed())], "未覆盖", "旧版没有该函数"),
+        ([(absent, dependency)], "未覆盖", "旧版没有该函数"),
+    ]
+    rows = []
+    for i, (pairs, status, _) in enumerate(cases, 1):
+        folder = make_case(tmp_path, i)
+        if status == "无法评估":
+            (folder / "verdict.yaml").write_bytes(b"invalid: [")
+        rows.append(
+            {
+                "id": folder.name,
+                "old": "before",
+                "new": "after",
+                "claims": [],
+                "announced_fields": [],
+                "issues": [],
+                "plans": [record(n, *pair) for n, pair in enumerate(pairs, 1)],
+            }
+        )
+    saved = tmp_path / "plans.json"
+    saved.write_text(json.dumps({"cases": rows}), encoding="utf-8")
+    report = regression.evaluate(tmp_path, case_ids=[r["id"] for r in rows], from_plan=saved)
+    data = report.as_dict()
+    text = report.markdown()
+    for row, (_, status, reason) in zip(data["cases"], cases, strict=True):
+        assert row["status"] == status and reason in row["reason"]
+        assert f"| {row['id']} | {status} |" in text
+        if status == "未覆盖":
+            assert row["score"]["missed"] == 1
+        else:
+            assert "score" not in row
+    assert [r["id"] for r in data["excluded_cases"]] == [rows[1]["id"]]
+    assert data["totals"]["scored_cases"] == data["totals"]["missed"] == 4
+    assert data["totals"]["recall"] == 0
+    assert "未覆盖的案例计入召回分母" in text and "强卡召回 0 / 4" in text
+
+
+def test_unexecuted_attempts_do_not_override_a_shared_environment_failure():
+    log = pipeline.Diagnostics(
+        issues=[{"stage": "signature"}, {"stage": "render"}],
+        unevaluable=[{"reason": "无法评估：缺少配置"}],
+    )
+    log.finish([], 0)
+    assert log.status == "无法评估"
+    assert "签名无法绑定" in log.reason and "探测未生成" in log.reason
+    empty = pipeline.Diagnostics()
+    empty.finish([], 0)
+    assert empty.status == "未覆盖" and empty.reason

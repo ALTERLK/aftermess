@@ -100,7 +100,12 @@ class Report:
             )
             text = [" ".join(str(v).splitlines()).replace("|", r"\|") for v in cells]
             lines.append("| " + " | ".join(text) + " |")
-        lines.extend(["", "无法评估和超出范围的案例不计入召回分母。"])
+        lines.extend(
+            [
+                "",
+                "未覆盖的案例计入召回分母，未命中的强卡计为漏检。无法评估和超出范围的案例不计入召回分母。",
+            ]
+        )
         if totals := data.get("totals"):
             denominator = totals["matched"] + totals["missed"]
             recall = f"{totals['matched']} / {denominator}" if denominator else "—"

@@ -208,6 +208,15 @@ def _failure_reason(kind: str, message: str) -> str:
         return "外部响应配置不足"
     if kind == "StateSetupError":
         return "升级初始状态创建失败"
+    if kind == "ImportError" and message == "Nested local functions cannot be imported directly":
+        return "调用入口不可用"
+    if kind in {"OSError", "FileNotFoundError", "ImportError"} and re.search(
+        r"cannot open shared object file|dll load failed|library not loaded:|\[winerror 126\]"
+        r"|could not find module .*\.dll|(?:cannot load|failed to load) (?:shared )?library",
+        message,
+        re.I,
+    ):
+        return "缺少系统库"
     if kind in {"FileNotFoundError", "NotADirectoryError", "IsADirectoryError"}:
         return "文件不可用"
     if kind in {"ModuleNotFoundError", "ImportError"}:
@@ -271,6 +280,8 @@ def unavailable(pair: Pair, function: str = "", *, type_control: str = "") -> st
         runs = pair.old + pair.new
         reason = _shared_failure(runs, type_control or getattr(pair, "type_control", ""))
         if reason and not any(r["timeout"] for r in runs):
+            if reason == "导入失败" and function and _missing(pair.old[0], function):
+                return "旧版没有该函数"
             return "无法评估：" + reason
     for side, runs in (("旧版", pair.old), ("新版", pair.new)):
         if not runs:

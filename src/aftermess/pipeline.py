@@ -73,10 +73,19 @@ class Diagnostics:
             for group in (self.unevaluable, self.unavailable, self.unstable)
             for item in group
         )
+        # Only a common environment failure across all executed probes can
+        # exclude a reviewed case. Rejected plans never reached either revision.
+        environment_only = (
+            bool(self.unevaluable)
+            and not self.unavailable
+            and not self.unstable
+            and len(reasons) == 1
+            and next(iter(reasons)) in {"导入失败", "缺少系统库", "缺少配置"}
+        )
         for item in self.issues:
             if item["stage"] in ("signature", "render"):
                 reasons["签名无法绑定" if item["stage"] == "signature" else "探测未生成"] += 1
-        self.status = "无法评估"
+        self.status = "无法评估" if environment_only else "未覆盖"
         self.reason = "、".join(f"{why} {n} 条" for why, n in reasons.items()) or "没有可比较的探测"
 
     def as_dict(self) -> dict:
