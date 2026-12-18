@@ -8,7 +8,7 @@ from aftermess import claims
 ROW = {
     "id": "k1",
     "target": "t1",
-    "quote": "Case stays.\r\nSpaces go.",
+    "quote": "Trailing spaces\r\nare removed.",
     "kind": "fix",
     "scope": "words",
     "property": "no padding",
@@ -20,8 +20,8 @@ def test_verbatim_only_warns_and_keeps_announced_fields(offline, review_context,
         {
             "claims": [
                 ROW,
-                {**ROW, "id": "k2", "quote": "Case stays.\nSpaces go."},
-                {**ROW, "id": "k3", "quote": "spaces go."},
+                {**ROW, "id": "k2", "quote": "Trailing spaces\nare removed."},
+                {**ROW, "id": "k3", "quote": "trailing spaces"},
                 {"id": "k4", "quote": " "},
                 {"id": "k5"},
             ],
@@ -39,6 +39,7 @@ def test_verbatim_only_warns_and_keeps_announced_fields(offline, review_context,
     messages = opts["provider"].call_args.args[2]["messages"]
     assert json.loads(messages[1]["content"]) == {
         "explanation": text,
+        "clauses": [{"id": "s1", "start": 0, "text": text}],
         "targets": [
             {"id": "t1", "file": "src/example.py", "function": "clean", "signature": "clean(x)"}
         ],
@@ -64,3 +65,122 @@ def test_empty_context_or_text_sends_no_request(offline, review_context):
 def test_other_validation_errors_are_explicit(response, offline, review_context):
     with pytest.raises(ValueError):
         claims.extract(ROW["quote"], review_context, **offline(response))
+
+
+def test_clause_offsets_keep_soft_wraps_numbered_items_and_literals():
+    text = '1. Accept v1.2 and render "ok; and ready".\r\n- Keep a\r\n  wrapped sentence.\r\n- 清除空格，同时保留标点；省略空行。'
+    rows = claims.clauses(text)
+    assert [r["text"] for r in rows] == [
+        "Accept v1.2",
+        'and render "ok; and ready".',
+        "Keep a\r\n  wrapped sentence.",
+        "清除空格，",
+        "同时保留标点；",
+        "省略空行。",
+    ]
+    assert len(set(r["id"] for r in rows)) == len(rows)
+    for r in rows:
+        assert text[r["start"] : r["start"] + len(r["text"])] == r["text"]
+
+
+def test_each_behavior_has_its_own_property_even_within_one_clause(offline, review_context):
+    text = "- Pad missing cells and keep existing values.\n- Accept both formats."
+    rows = [
+        {**ROW, "id": "a", "clause": "s1", "quote": "Pad missing cells", "property": "pad"},
+        {
+            **ROW,
+            "id": "b",
+            "clause": "s2",
+            "kind": "unchanged",
+            "quote": "keep existing values",
+            "property": "keep",
+        },
+        {
+            **ROW,
+            "id": "c",
+            "clause": "s3",
+            "quote": "Accept both formats.",
+            "scope": "short",
+            "property": "accept",
+        },
+        {
+            **ROW,
+            "id": "d",
+            "clause": "s3",
+            "quote": "Accept both formats.",
+            "scope": "long",
+            "property": "accept",
+        },
+    ]
+    opts = offline({"claims": rows, "non_behavior": []})
+    result = claims.extract(text, review_context, **opts)
+    assert [(c.id, c.property) for c in result] == [
+        ("a", "pad"),
+        ("b", "keep"),
+        ("c", "accept"),
+        ("d", "accept"),
+    ]
+    assert all(c.quote in text for c in result)
+    opts["provider"].assert_called_once()
+
+
+def test_follow_up_requests_only_uncovered_clauses_and_never_fabricates(
+    offline, review_context, caplog
+):
+    text = "Preserve order; trim leading spaces. Ignore blanks.\n\nNotes"
+    mixed = {**ROW, "quote": "Preserve order; trim leading spaces."}
+    complete = {**ROW, "id": "k2", "quote": "Ignore blanks.", "clause": "s3"}
+    opts = offline(
+        {"claims": [mixed, complete], "announced_fields": ["info"], "non_behavior": ["s4"]},
+        {
+            "claims": [
+                {
+                    **ROW,
+                    "id": "k2",
+                    "kind": "unchanged",
+                    "quote": "Preserve order;",
+                    "clause": "s1",
+                },
+                {**ROW, "id": "other", "quote": "invented", "clause": "s2"},
+            ],
+            "announced_fields": ["info", "count"],
+            "non_behavior": [],
+        },
+    )
+    result, fields = claims.extract_with_fields(text, review_context, **opts)
+    assert {c.quote for c in result} == {"Preserve order;", "Ignore blanks."}
+    assert len({c.id for c in result}) == 2
+    assert fields == ("info", "count") and "s2" in caplog.text
+    assert "Dropped merged" in caplog.text and "other" in caplog.text
+    assert opts["provider"].call_count == 2
+    payload = json.loads(opts["provider"].call_args.args[2]["messages"][1]["content"])
+    assert [row["id"] for row in payload["clauses"]] == ["s1", "s2"]
+    assert claims.extract(text, review_context, **opts) == result
+    assert opts["provider"].call_count == 2
+
+
+def test_retry_when_the_initial_quote_combines_every_clause(offline, review_context):
+    text = "Strip whitespace; respect case."
+    opts = offline(
+        {"claims": [{**ROW, "quote": text}]},
+        {
+            "claims": [
+                {**ROW, "quote": "Strip whitespace;", "clause": "s1"},
+                {**ROW, "quote": "respect case.", "clause": "s2", "id": "c2", "kind": "unchanged"},
+            ]
+        },
+    )
+    assert [c.quote for c in claims.extract(text, review_context, **opts)] == [
+        "Strip whitespace;",
+        "respect case.",
+    ]
+    assert opts["provider"].call_count == 2
+    assert json.loads(opts["provider"].call_args.args[2]["messages"][1]["content"])[
+        "retry_uncovered"
+    ]
+
+
+def test_skip_non_behaviors_without_extra_request(offline, review_context):
+    opts = offline({"claims": [], "non_behavior": ["s1", "s2"]})
+    assert not claims.extract("- housekeeping\n- notes", review_context, **opts)
+    opts["provider"].assert_called_once()
