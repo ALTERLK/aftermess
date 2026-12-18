@@ -58,6 +58,7 @@ class Report:
                 "recall": matched / (matched + missed) if matched + missed else None,
                 "precision": matched / issued if issued else None,
                 "unstable": sum(len(c.diagnostics.unstable) for c in self.cases),
+                "unevaluable": sum(len(c.diagnostics.unevaluable) for c in self.cases),
                 "unavailable": dict(unavailable),
             }
         return result

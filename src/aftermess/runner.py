@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ._git import git, repository, resolve_commit
+from .environment import placeholders, system_env
 from .schema import Observation, Pair
 
 TIMEOUT = 10
@@ -58,7 +59,7 @@ def select_python(repo: Path, requested: str | Path | None = None) -> Path:
 
 
 def _child_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("GIT_", "AFTERMESS_"))}
+    return system_env()
 
 
 def python_info(executable: Path) -> dict[str, str]:
@@ -128,17 +129,32 @@ def _run_directory(parent: Path):
 
 
 def run_once(
-    script: Path, tree: Path, python: Path, repo: Path, revision: str | None = None
+    script: Path,
+    tree: Path,
+    python: Path,
+    repo: Path,
+    revision: str | None = None,
+    defaults: dict[str, str] | None = None,
 ) -> Observation:
     env = _child_env()
+    for name, value in (defaults if defaults is not None else placeholders(tree)).items():
+        env.setdefault(name, value)
     if revision is not None:
         env["AFTERMESS_REVISION"] = revision
     env.update(PYTHONPATH=str(tree), PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     with _run_directory(tree.parent) as temp:
         folder = str(temp)
-        cwd = temp / "cwd"
-        cwd.mkdir()
-        env.update(TMPDIR=folder, TEMP=folder, TMP=folder)
+        env.update(
+            TMPDIR=folder,
+            TEMP=folder,
+            TMP=folder,
+            HOME=folder,
+            USERPROFILE=folder,
+            APPDATA=folder,
+            LOCALAPPDATA=folder,
+            XDG_CACHE_HOME=folder,
+            XDG_CONFIG_HOME=folder,
+        )
         error_file = temp / "error.json"
         output = temp / "stdout"
         timed_out = False
@@ -146,7 +162,7 @@ def run_once(
             output.open("wb") as stream,
             subprocess.Popen(
                 [python, "-B", "-P", "-u", "-c", LAUNCHER, script, error_file, repo],
-                cwd=cwd,
+                cwd=tree,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=stream,
@@ -174,17 +190,24 @@ def run_once(
         }
 
 
-def repeat(script: Path, repo: Path, tree: Path, sha: str, python: Path) -> list[Observation]:
+def repeat(
+    script: Path,
+    repo: Path,
+    tree: Path,
+    sha: str,
+    python: Path,
+    defaults: dict[str, str] | None = None,
+) -> list[Observation]:
     runs = []
     for _ in range(2):
-        # A probe may write next to a module even with an isolated working directory.
+        # The checkout is also the working directory. Discard any writes between runs.
         state = git(
             tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all"
         )
         if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
             git(repo, "worktree", "remove", "--force", str(tree))
             git(repo, "worktree", "add", "--detach", str(tree), sha)
-        runs.append(run_once(script, tree, python, repo, sha))
+        runs.append(run_once(script, tree, python, repo, sha, defaults))
     return runs
 
 
@@ -258,8 +281,9 @@ def run_pair(
             trees.append(tree)
             git(repo, "worktree", "add", "--detach", str(tree), sha)
             stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
+        envs = [placeholders(tree) for tree in trees]
         for script in scripts:
-            before = repeat(script, repo, trees[0], revisions[0], executable)
-            after = repeat(script, repo, trees[1], revisions[1], executable)
+            before = repeat(script, repo, trees[0], revisions[0], executable, envs[0])
+            after = repeat(script, repo, trees[1], revisions[1], executable, envs[1])
             results.append(Pair(name=script.name, **interpreter, **summarize(before, after)))
     return results

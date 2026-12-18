@@ -21,11 +21,15 @@ class Diagnostics:
     issues: list[dict] = field(default_factory=list)
     normalization: list[dict] = field(default_factory=list)
     unavailable: list[dict] = field(default_factory=list)
+    unevaluable: list[dict] = field(default_factory=list)
     unstable: list[dict] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {k: v for k, v in vars(self).items() if v}
+        data = {k: v for k, v in vars(self).items() if v}
+        if self.unevaluable:
+            data["unevaluable_count"] = len(self.unevaluable)
+        return data
 
 
 @dataclass(frozen=True)
@@ -194,7 +198,11 @@ def review(
             normalized = normalize(pair, claim, announced_fields=fields)
         if normalized is None:
             reason = reasons[0] if reasons else "无可比结果"
-            if reason == "不稳定":
+            if reason.startswith("无法评估："):
+                log.unevaluable.append(
+                    {**entry, "reason": reason, "old": pair.old, "new": pair.new}
+                )
+            elif reason == "不稳定":
                 log.unstable.append({**entry, "reason": reason, "old": pair.old, "new": pair.new})
             else:
                 log.unavailable.append({**entry, "reason": reason})
