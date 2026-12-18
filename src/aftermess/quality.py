@@ -31,7 +31,16 @@ def weak_input(probe: Probe, old, new):
     if invalid_call(old) or invalid_call(new):
         return "调用参数不匹配或模拟对象缺少属性"
     if new["exception"] in {"ValidationError", "ValueError", "ArgumentError", "TypeError"}:
-        supplied = (*probe.args, *probe.kwargs.values(), *probe.plan.env.values())
+        if probe.type_mismatch:
+            return "输入与参数注解不符，仅观察到校验错误"
+        supplied = [*probe.kwargs.values(), *probe.plan.env.values()]
+        if probe.plan.adapter in {"scenario", "sequence"}:
+            for step in probe.args:
+                if isinstance(step, dict):
+                    supplied.extend(step.get("args", []))
+                    supplied.extend(step.get("kwargs", {}).values())
+        else:
+            supplied.extend(probe.args)
         if any(_empty(x) for x in supplied):
             return "空值触发校验，缺少契约内输入的证据"
     return ""

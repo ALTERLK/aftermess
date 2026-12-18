@@ -1,7 +1,7 @@
 """Read previous observations as data and bind them to the same two revisions."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -46,7 +46,7 @@ def _key(probe):
     if isinstance(probe, dict):
         # Earlier plans predate optional entry identifiers.
         probe = {
-            **probe,
+            **{k: v for k, v in probe.items() if k != "type_mismatch"},
             "plan": {
                 k: v
                 for k, v in probe["plan"].items()
@@ -65,7 +65,13 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
     fields = parse_announced_fields({"announced_fields": list(data["announced_fields"])})
     functions = {}
     probes, pairs = [], []
-    rejected = Counter(_key(i["probe"]) for i in data.get("issues", []) if i["stage"] == "render")
+    repairs = defaultdict(list)
+    for issue in data.get("issues", []):
+        if issue["stage"] == "repair":
+            repairs[_key(issue["probe"])].append(issue)
+    rejected = Counter(
+        _key(i["probe"]) for i in data.get("issues", []) if i["stage"] in {"render", "signature"}
+    )
     reused = Counter(_key(i["probe"]) for i in data.get("issues", []) if i["stage"] == "included")
     for row in data["plans"]:
         details = {k: v for k, v in row.items() if k not in ("file", "function", "probes")}
@@ -79,6 +85,16 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
         if functions.setdefault(seed.target, name) != name:
             raise ValueError("Inconsistent cached target")
         expected = {p.mutation: p for p in mutate.expand(seed)}
+        if repairs:
+            for m, original in expected.items():
+                if changes := repairs.get(_key(asdict(original))):
+                    change = changes.pop()
+                    expected[m] = replace(
+                        original,
+                        plan=replace(seed, receiver=change["receiver"]),
+                        args=change["args"],
+                        kwargs=change["kwargs"],
+                    )
         for item in row["probes"]:
             mutation = Mutation(**item["mutation"]) if item["mutation"] else None
             probe = expected.pop(mutation, None)
@@ -92,7 +108,9 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
             summary = runner.summarize(pair.old, pair.new)
             if any(getattr(pair, k) != v for k, v in summary.items()):
                 raise ValueError("Inconsistent cached observations")
-            probes.append(probe)
+            if type(item.get("type_mismatch", False)) is not bool:
+                raise ValueError("Invalid cached annotation flag")
+            probes.append(replace(probe, type_mismatch=item.get("type_mismatch", False)))
             pairs.append(pair)
         for omitted in expected.values():
             key = _key(asdict(omitted))
@@ -100,7 +118,7 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
                 reused[key] -= 1
             else:
                 rejected[key] -= 1
-    if any(rejected.values()) or any(reused.values()):
+    if any(rejected.values()) or any(reused.values()) or any(repairs.values()):
         raise ValueError("Incomplete cached probe set")
     return Batch(probes, pairs, functions, promises, fields)
 

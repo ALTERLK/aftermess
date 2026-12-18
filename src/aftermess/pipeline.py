@@ -17,12 +17,24 @@ from . import (
     mutate,
     recordings,
     runner,
+    signatures,
 )
 from . import compare as comparison
 from . import normalize as normalization
 from .schema import Card, Claim, Context, Finding, Pair, Plan, Probe
 
 logger = logging.getLogger(__name__)
+
+
+def _counts(issues):
+    counts = {
+        key: sum(i["stage"] == stage for i in issues)
+        for key, stage in (
+            ("signature_rejected_count", "signature"),
+            ("signature_repaired_count", "repair"),
+        )
+    }
+    return counts if any(counts.values()) else {}
 
 
 @dataclass
@@ -39,6 +51,7 @@ class Diagnostics:
 
     def as_dict(self) -> dict:
         data = {k: v for k, v in vars(self).items() if v}
+        data.update(_counts(self.issues))
         if self.unevaluable:
             data["unevaluable_count"] = len(self.unevaluable)
         return data
@@ -58,6 +71,7 @@ class PlanReport:
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        data.update(_counts(self.issues))
         if not self.included:
             del data["included"]
         return data
@@ -91,6 +105,7 @@ def _report(
                 "args": probe.args,
                 "kwargs": probe.kwargs,
                 "mutation": asdict(probe.mutation) if probe.mutation else None,
+                **({"type_mismatch": True} if probe.type_mismatch else {}),
                 "result": asdict(pair),
             }
         )
@@ -165,12 +180,40 @@ def audit(
                     issues.append({"stage": "included", "probe": asdict(probe)})
                     continue
                 try:
-                    script = adapters.render(probe, ctx)
+                    checked, script = adapters.prepare(probe, ctx)
+                except signatures.Rejected as exc:
+                    issues.append({"stage": "signature", "error": str(exc), "probe": asdict(probe)})
+                    continue
                 except ValueError as exc:
                     if not collect_issues:
                         raise
                     issues.append({"stage": "render", "error": str(exc), "probe": asdict(probe)})
                     continue
+                if (probe.args, probe.kwargs, probe.plan.receiver) != (
+                    checked.args,
+                    checked.kwargs,
+                    checked.plan.receiver,
+                ):
+                    issues.append(
+                        {
+                            "stage": "repair",
+                            "probe": asdict(probe),
+                            "args": checked.args,
+                            "kwargs": checked.kwargs,
+                            "receiver": checked.plan.receiver,
+                        }
+                    )
+                    if (
+                        known
+                        and recordings.identity(
+                            checked, functions[plan.target], promises.get(plan.claim_id)
+                        )
+                        in known
+                    ):
+                        retained.append((index, checked))
+                        issues.append({"stage": "included", "probe": asdict(checked)})
+                        continue
+                probe = checked
                 path = Path(folder) / f"p{len(scripts) + 1:03d}.py"
                 path.write_bytes(script.encode())
                 scripts.append(path)

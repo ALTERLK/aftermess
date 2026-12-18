@@ -9,7 +9,7 @@ from dataclasses import replace
 from importlib.resources import files
 from pathlib import PurePosixPath
 
-from . import scenarios
+from . import scenarios, signatures
 from .runner import UPGRADE
 from .schema import Context, Definition, Probe, Target, _validate_json
 
@@ -161,7 +161,16 @@ def _entry(ctx, plan):
 
 
 def render(probe: Probe, ctx: Context) -> str:
-    """Bind only scanned definitions. Model data is never interpreted as Python source."""
+    """Only render the supplied input. The pipeline checks live calls with prepare()."""
+    return _render(probe, ctx, preflight=False)[1]
+
+
+def prepare(probe: Probe, ctx: Context) -> tuple[Probe, str]:
+    """Return the actual input and script after checking both revisions."""
+    return _render(probe, ctx, preflight=True)
+
+
+def _render(probe, ctx, *, preflight):
     plan = probe.plan
     target = next((t for t in ctx.targets if t.id == plan.target), None)
     if not target:
@@ -238,6 +247,12 @@ def render(probe: Probe, ctx: Context) -> str:
         _call(receiver)
     if plan.adapter not in {"scenario", "http"}:
         scenarios._input([receiver, calls], {})
+    if preflight:
+        checked = signatures.prepare(probe, ctx, target, extra)
+        if checked.args != probe.args or checked.kwargs != probe.kwargs or checked.plan != plan:
+            # Recheck the allowlist after moving arguments, including state references.
+            return checked, render(checked, ctx)
+        probe = checked
     config = {
         "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
         "calls": calls,
@@ -257,7 +272,7 @@ def render(probe: Probe, ctx: Context) -> str:
     if extra.get("split") is not None:
         harness = UPGRADE + harness
     hooks = "_public, _Client, _command" if "_public" in modules else "None, None, None"
-    return (
+    return probe, (
         harness
         + f"\nmain({data!r}, _install, _scene, _watch, _plain, _materialize, {hooks}, _resolve_refs)\n"
     )
