@@ -1,0 +1,186 @@
+"""Read previous observations as data and bind them to the same two revisions."""
+
+import json
+from collections import Counter
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+from . import mutate, runner
+from .schema import Check, Claim, Mutation, Pair, Plan, Probe, parse_announced_fields, parse_claims
+
+
+@dataclass
+class Batch:
+    probes: list[Probe]
+    pairs: list[Pair]
+    functions: dict[str, str]
+    claims: list[Claim]
+    fields: tuple[str, ...]
+
+
+def select(paths: tuple[Path, ...], old: str, new: str, case: str | None = None) -> list[dict]:
+    """Accept an individual plan or an archive containing multiple independent cases."""
+    selected = []
+    for path in paths:
+        data = json.loads(path.read_bytes())
+        rows = data.get("cases", [data])
+        if case is not None and "cases" in data:
+            rows = [row for row in rows if row.get("id") == case]
+            if not rows:
+                continue  # A batch can add cases that have no previous run.
+        elif "cases" in data:
+            rows = [row for row in rows if (row["old"], row["new"]) == (old, new)]
+        if len(rows) != 1:
+            raise ValueError("Expected a single matching prior run")
+        row = rows[0]
+        if case is not None and row.get("id", case) != case:
+            raise ValueError("Cached case ID mismatch")
+        if (row["old"], row["new"]) != (old, new):
+            raise ValueError("Cached revisions do not match")
+        selected.extend(row.get("included", []))
+        selected.append({k: v for k, v in row.items() if k != "included"})
+    return selected
+
+
+def _key(probe):
+    if isinstance(probe, dict):
+        # Earlier plans predate optional entry identifiers.
+        probe = {
+            **probe,
+            "plan": {
+                k: v
+                for k, v in probe["plan"].items()
+                if k not in {"entry", "env", "watch", "stubs"} or v
+            },
+        }
+    return json.dumps(probe, sort_keys=True, ensure_ascii=False, allow_nan=False)
+
+
+def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = None) -> Batch:
+    """Verify the input, quote, run count and derived outcomes before any reuse."""
+    if (data["old"], data["new"]) != (old, new):
+        raise ValueError("Cached revisions do not match the case")
+    promises = parse_claims({"claims": data["claims"]}, explanation=text)
+    known = {c.id: c for c in promises}
+    fields = parse_announced_fields({"announced_fields": list(data["announced_fields"])})
+    functions = {}
+    probes, pairs = [], []
+    rejected = Counter(_key(i["probe"]) for i in data.get("issues", []) if i["stage"] == "render")
+    reused = Counter(_key(i["probe"]) for i in data.get("issues", []) if i["stage"] == "included")
+    for row in data["plans"]:
+        details = {k: v for k, v in row.items() if k not in ("file", "function", "probes")}
+        details["mutations"] = tuple(Mutation(**m) for m in details.get("mutations", []))
+        if details.get("check"):
+            details["check"] = Check(**details["check"])
+        seed = Plan(**details)
+        if seed.claim_id is not None and seed.claim_id not in known:
+            raise ValueError("Unknown claim for cached probe")
+        name = f"{row['file']}:{row['function']}"
+        if functions.setdefault(seed.target, name) != name:
+            raise ValueError("Inconsistent cached target")
+        expected = {p.mutation: p for p in mutate.expand(seed)}
+        for item in row["probes"]:
+            mutation = Mutation(**item["mutation"]) if item["mutation"] else None
+            probe = expected.pop(mutation, None)
+            if not probe or _key([probe.args, probe.kwargs]) != _key(
+                [item["args"], item["kwargs"]]
+            ):
+                raise ValueError("Cached input does not match its plan")
+            pair = Pair(**item["result"])
+            if pair.name != f"p{len(pairs) + 1:03d}.py" or len(pair.old) != 2 or len(pair.new) != 2:
+                raise ValueError("Invalid cached probe order or repetition count")
+            summary = runner.summarize(pair.old, pair.new)
+            if any(getattr(pair, k) != v for k, v in summary.items()):
+                raise ValueError("Inconsistent cached observations")
+            probes.append(probe)
+            pairs.append(pair)
+        for omitted in expected.values():
+            key = _key(asdict(omitted))
+            if reused[key] and prior and identity(omitted, name, known.get(seed.claim_id)) in prior:
+                reused[key] -= 1
+            else:
+                rejected[key] -= 1
+    if any(rejected.values()) or any(reused.values()):
+        raise ValueError("Incomplete cached probe set")
+    return Batch(probes, pairs, functions, promises, fields)
+
+
+def identity(probe: Probe, function: str, claim: Claim | None):
+    """Generated identifiers and seed provenance are local to one planning pass."""
+    plan = probe.plan
+    return _key(
+        [
+            function,
+            plan.adapter,
+            plan.entry,
+            plan.env,
+            plan.stubs,
+            plan.watch,
+            plan.receiver,
+            plan.observe,
+            probe.args,
+            probe.kwargs,
+            asdict(plan.check) if plan.check else None,
+            [claim.quote, claim.kind, claim.scope, claim.property] if claim else None,
+        ]
+    )
+
+
+def index(batch: Batch):
+    claims = {c.id: c for c in batch.claims}
+    for probe, pair in zip(batch.probes, batch.pairs, strict=True):
+        yield (
+            identity(probe, batch.functions[probe.plan.target], claims.get(probe.plan.claim_id)),
+            probe,
+            pair,
+        )
+
+
+def previous(rows: list[dict], old: str, new: str, explanation: str):
+    batches, keys = [], set()
+    for data in rows:
+        batch = read(data, old, new, explanation, prior=keys)
+        keys.update(key for key, _, _ in index(batch))
+        batches.append(batch)
+    return batches, keys
+
+
+def combine(previous: list[Batch], current: Batch, counts: dict) -> Batch:
+    """Retain the first run intact, then add distinct calls and independent checks."""
+    if not previous:
+        return current
+    merged = Batch([], [], {}, [], ())
+    functions, promises = {}, {}
+    seen = set()
+    for i, batch in enumerate([*previous, current], 1):
+        prefix = f"prior{i}-" if i <= len(previous) else ""
+        targets = {}
+        for target, name in batch.functions.items():
+            key = functions.setdefault(name, prefix + target)
+            targets[target] = key
+            merged.functions[key] = name
+        ids = {}
+        for c in batch.claims:
+            key = replace(c, target=targets.get(c.target, prefix + c.target), id="")
+            if key not in promises:
+                promises[key] = prefix + c.id
+                merged.claims.append(replace(key, id=promises[key]))
+            ids[c.id] = promises[key]
+        merged.fields = tuple(dict.fromkeys((*merged.fields, *batch.fields)))
+        keys = set()
+        kept = 0
+        for key, probe, pair in index(batch):
+            if key in seen:
+                continue
+            keys.add(key)
+            p = probe.plan
+            bound = replace(p, target=targets[p.target], claim_id=ids.get(p.claim_id))
+            merged.probes.append(replace(probe, plan=bound))
+            merged.pairs.append(replace(pair, name=prefix + pair.name))
+            kept += 1
+        seen.update(keys)
+        counts[prefix.rstrip("-") or "current"] = {
+            "retained": kept,
+            "overlap": len(batch.pairs) - kept,
+        }
+    return merged

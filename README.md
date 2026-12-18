@@ -108,4 +108,7 @@ $plan = Read-Host '本地原始探测报告的路径'
 .\.venv\Scripts\python.exe -m aftermess regression --from-plan "$plan"
 ```
 
+同一对提交有多轮原始报告时，加 `--include-plan "$earlier"` 并指向较早的报告。可以重复传入，最早的一轮完整保留，后续轮次补充不同的调用和检查。
+`audit`、`case` 和 `regression` 都支持此参数。历史观测只作为数据读取，核验提交、原句、输入和重复运行记录后复用。探测编号中的 `prior1-` 表示第一份历史报告。
+
 `score.hits` 把强卡编号对应到实际探测，`misses` 和 `false_positives` 分别列出漏掉的强卡和未匹配的卡片。匹配会检查函数、输入形态和两版输出，同义输入可能需要人工复核。

@@ -3,6 +3,8 @@
 import json
 from dataclasses import asdict
 
+from .compare import _failed_entry
+from .normalize import value
 from .schema import Card, Context, Finding
 
 
@@ -24,13 +26,44 @@ def _input(finding: Finding) -> dict:
     }
 
 
+def _call_name(finding: Finding) -> tuple:
+    """A dispatcher may use a single method to expose several named operations."""
+    q = finding.probe
+    names = []
+    if q.plan.entry:
+        names.append(q.plan.entry)
+    steps = (
+        q.args
+        if q.plan.adapter in {"sequence", "scenario", "http"}
+        else [{"args": q.args, "kwargs": q.kwargs}]
+    )
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        args = step.get("args", [])
+        method = step.get("method")
+        if isinstance(method, str):
+            names.append((method, step.get("path", "").partition("?")[0]))
+        if len(args) >= 2 and isinstance(args[0], str) and args[0].isidentifier():
+            names.append(args[0])
+        for name, v in step.get("kwargs", {}).items():
+            if (
+                name in {"name", "operation", "method", "command", "action"}
+                and isinstance(v, str)
+                and v.isidentifier()
+            ):
+                names.append((name, v))
+    return tuple(dict.fromkeys(names))
+
+
 def _cause(finding: Finding, function: str = "") -> tuple:
     # Local aliases can resolve to the same function after a rename.
-    group = (finding.kind, function or finding.probe.plan.target)
+    call = _call_name(finding)
+    group = (finding.kind, function or finding.probe.plan.target, call)
     if finding.group:
         return (*group, *finding.group)
     if finding.cause:
-        return (finding.kind, "cause", finding.cause)
+        return (finding.kind, "cause", finding.cause, call)
     if finding.claim:
         return (*group, "claim", finding.claim.id)
     pair = finding.evidence
@@ -38,9 +71,29 @@ def _cause(finding: Finding, function: str = "") -> tuple:
 
 
 def _priority(finding: Finding) -> tuple:
-    # Prefer a missed promise, then the shortest reproducible representative.
+    q = finding.probe
+    returns = any(
+        not run["exception"]
+        and not run["timeout"]
+        and not run["exit_code"]
+        and not _failed_entry(value(run["stdout"]), q.plan.adapter)
+        for run in (finding.evidence.old[0], finding.evidence.new[0])
+    )
+    inputs = [*q.args, *q.kwargs.values(), *q.plan.env.values()]
+    empty = not inputs or any(
+        x is None or isinstance(x, (str, dict, list)) and not x for x in inputs
+    )
     text = json.dumps(_input(finding), ensure_ascii=False, sort_keys=True)
-    return (-finding.priority, finding.kind != "not_fixed", len(text), text, finding.evidence.name)
+    return (
+        -finding.priority,
+        finding.claim is None,
+        not returns,
+        empty,
+        finding.kind != "not_fixed",
+        len(text),
+        text,
+        finding.evidence.name,
+    )
 
 
 def select(

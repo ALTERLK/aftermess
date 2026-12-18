@@ -6,7 +6,18 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import adapters, cards, claims, context, evidence, generate, model, mutate, runner
+from . import (
+    adapters,
+    cards,
+    claims,
+    context,
+    evidence,
+    generate,
+    model,
+    mutate,
+    recordings,
+    runner,
+)
 from . import compare as comparison
 from . import normalize as normalization
 from .schema import Card, Claim, Context, Finding, Pair, Plan, Probe
@@ -24,6 +35,7 @@ class Diagnostics:
     unevaluable: list[dict] = field(default_factory=list)
     unstable: list[dict] = field(default_factory=list)
     candidates: list[dict] = field(default_factory=list)
+    probe_sets: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         data = {k: v for k, v in vars(self).items() if v}
@@ -42,9 +54,13 @@ class PlanReport:
     announced_fields: tuple[str, ...]
     plans: list[dict]
     issues: list[dict] = field(default_factory=list)
+    included: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.included:
+            del data["included"]
+        return data
 
 
 def _report(
@@ -55,6 +71,7 @@ def _report(
     probes: list[tuple[int, Probe]],
     pairs: list[Pair],
     issues: list[dict],
+    included: list[dict],
 ) -> PlanReport:
     targets = {t.id: t for t in ctx.targets}
     rows = []
@@ -77,7 +94,7 @@ def _report(
                 "result": asdict(pair),
             }
         )
-    return PlanReport(ctx.old, ctx.new, extracted, fields, rows, issues)
+    return PlanReport(ctx.old, ctx.new, extracted, fields, rows, issues, included)
 
 
 def audit(
@@ -93,19 +110,37 @@ def audit(
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
     plan_only: bool = False,
+    include_plans: tuple[Path, ...] = (),
+    case_id: str | None = None,
     diagnostics: Diagnostics | None = None,
 ) -> list[Card] | PlanReport:
     """Run both revisions, then return raw evidence or review the stable observations."""
     ctx = context.collect(repo, old, new)
     for file in ctx.skipped:
         logger.warning("Skipped unparseable file %s", file)
+    included = recordings.select(include_plans, ctx.old, ctx.new, case_id)
+    prior, known = recordings.previous(included, ctx.old, ctx.new, explanation)
+    functions = {t.id: f"{(t.new or t.old).file}:{t.function}" for t in ctx.targets}
     if not ctx.targets:
-        return PlanReport(ctx.old, ctx.new, [], (), []) if plan_only else []
+        if plan_only:
+            return PlanReport(ctx.old, ctx.new, [], (), [], included=included)
+        return review(
+            [],
+            [],
+            {},
+            [],
+            (),
+            previous=prior,
+            normalize=normalize,
+            compare=compare,
+            diagnostics=diagnostics,
+        )
     extracted, fields = claims.extract_with_fields(
         explanation, ctx, provider=provider, cache_dir=cache_dir
     )
     issues = diagnostics.issues if diagnostics is not None else []
     collect_issues = plan_only or diagnostics is not None
+    promises = {c.id: c for c in extracted}
     plans = generate.plan(
         extracted,
         ctx,
@@ -114,10 +149,21 @@ def audit(
         issues=issues if collect_issues else None,
     )
     probes = []
+    retained = []
     with TemporaryDirectory(prefix="probes-") as folder:
         scripts = []
         for index, plan in enumerate(plans):
             for probe in mutate.expand(plan):
+                if (
+                    known
+                    and recordings.identity(
+                        probe, functions[plan.target], promises.get(plan.claim_id)
+                    )
+                    in known
+                ):
+                    retained.append((index, probe))
+                    issues.append({"stage": "included", "probe": asdict(probe)})
+                    continue
                 try:
                     script = adapters.render(probe, ctx)
                 except ValueError as exc:
@@ -132,7 +178,7 @@ def audit(
         if collect_issues:
             staged = {
                 p.plan.claim_id
-                for _, p in probes
+                for _, p in (*probes, *retained)
                 if p.plan.adapter == "scenario"
                 or p.plan.adapter == "http"
                 and len(p.args) > 1
@@ -148,23 +194,27 @@ def audit(
                             "error": "No runnable multi-step plan",
                         }
                     )
-        pairs = runner.run_pair(
-            repo, ctx.old, ctx.new, scripts, python=python, worktrees_dir=worktrees_dir
+        pairs = (
+            runner.run_pair(
+                repo, ctx.old, ctx.new, scripts, python=python, worktrees_dir=worktrees_dir
+            )
+            if scripts
+            else []
         )
 
     for path, pair in zip(scripts, pairs, strict=True):
         if pair.name != path.name:
             raise ValueError("Probe and result order disagree")
     if plan_only:
-        return _report(ctx, extracted, fields, plans, probes, pairs, issues)
+        return _report(ctx, extracted, fields, plans, probes, pairs, issues, included)
 
-    functions = {t.id: f"{(t.new or t.old).file}:{t.function}" for t in ctx.targets}
     return review(
         [p for _, p in probes],
         pairs,
         functions,
         extracted,
         fields,
+        previous=prior,
         normalize=normalize,
         compare=compare,
         diagnostics=diagnostics,
@@ -178,12 +228,20 @@ def review(
     extracted: list[Claim],
     fields: tuple[str, ...],
     *,
+    previous: list[recordings.Batch] | None = None,
     normalize: Callable = normalization.normalize,
     compare: Callable = comparison.compare,
     diagnostics: Diagnostics | None = None,
 ) -> list[Card]:
     """Apply the same comparison and selection to fresh and previously recorded runs."""
     log = diagnostics if diagnostics is not None else Diagnostics()
+    if previous:
+        combined = recordings.combine(
+            previous, recordings.Batch(probes, pairs, functions, extracted, fields), log.probe_sets
+        )
+        probes, pairs, functions = combined.probes, combined.pairs, combined.functions
+        extracted, fields = combined.claims, combined.fields
+        log.probe_sets["current"]["overlap"] += sum(i["stage"] == "included" for i in log.issues)
     promises = {c.id: c for c in extracted}
     reviews = []
     for probe, pair in zip(probes, pairs, strict=True):
