@@ -100,7 +100,6 @@ def result(kind, message):
         ("ImportError", "no module", "导入失败"),
         ("ModuleNotFoundError", "no dependency", "导入失败"),
         ("MissingAPIKeyError", "empty", "缺少配置"),
-        ("TypeError", "incompatible data", "调用类型不匹配"),
         ("KeyError", "'APP_API_KEY'", "缺少配置"),
         ("RuntimeError", "Missing environment variable", "缺少配置"),
         ("TypeError", "read() got an unexpected keyword argument 'a'", "调用签名不匹配"),
@@ -135,6 +134,7 @@ def test_shared_environment_failure_not_a_failed_fix(kind, message, reason):
     [
         ("KeyError", "row"),
         ("ValueError", "invalid input"),
+        ("TypeError", "incompatible data"),
         ("RuntimeError", "broken"),
     ],
 )

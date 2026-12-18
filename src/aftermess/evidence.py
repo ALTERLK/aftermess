@@ -7,8 +7,8 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
 from .compare import check_available, failed_entry, lost_text, passes
-from .normalize import value
-from .quality import channel, independent, presentation_only, weak_input
+from .normalize import environment_error, value
+from .quality import channel, comparable, independent, presentation_only, weak_input
 from .quality import invalid_call as _invalid_call
 from .runner import outcome
 from .schema import Claim, Finding, Pair, Probe
@@ -23,6 +23,40 @@ class Review:
 
 
 MIN_PRIORITY = 3
+
+
+def type_controls(probes: list[Probe], pairs: list[Pair]) -> dict[str, str]:
+    """Before discarding a type failure, find another input accepted via the same channel."""
+    errors = defaultdict(list)
+    for q, p in zip(probes, pairs, strict=True):
+        if p.old and p.new and all(environment_error(r) == "调用类型不匹配" for r in p.old + p.new):
+            errors[channel(q)].append((q, p.name))
+    controls = {}
+    if not errors:
+        return controls
+    for q, p in zip(probes, pairs, strict=True):
+        matches = errors.get(channel(q))
+        if not matches or len(p.new) != 2 or p.new[0] != p.new[1]:
+            continue
+        # A mechanical variation can take a no-op path on both revisions.
+        # It needs to show a repair of its own to establish an independent call.
+        if q.mutation and not (
+            len(p.old) == 2 and p.old[0] == p.old[1] and outcome(p.old[0])[0] == "error"
+        ):
+            continue
+        run = p.new[0]
+        if (
+            outcome(run)[0] != "stdout"
+            or environment_error(run)
+            or failed_entry(value(run["stdout"]), q.plan.adapter)
+        ):
+            continue
+        if "Blocked by local offline run:" in run["stdout"]:
+            continue
+        for other, name in matches:
+            if name not in controls and independent(q, other):
+                controls[name] = p.name
+    return controls
 
 
 def _control(item):
@@ -68,6 +102,8 @@ def _fix(item, examples):
     adapter = q.plan.adapter
     if check and passes(check, new, old, adapter):
         return 0, "原本就满足检查，无法确认存在待修复的问题"
+    if check and (control := getattr(pair, "type_control", "")):
+        return 5, "同一调用方式下，另一输入在新版正常返回 · " + control
     if item.finding.needs_control and not examples:
         return 0, "结果相同，缺少同一承诺下的独立成功对照"
     if q.mutation and _document_changed(q):
@@ -83,7 +119,11 @@ def _fix(item, examples):
             return 0, "转发检查缺少同一入口和外部回复下的成功对照"
         if not value(new["stdout"]) or not value(old["stdout"]):
             return 0, "未在两个版本中都观察到下游方法调用"
-    if examples and (not old["exception"] and not new["exception"] or check.op == "no_error"):
+    if (
+        examples
+        and check
+        and (not old["exception"] and not new["exception"] or check.op == "no_error")
+    ):
         return 5, "同一承诺和检查在另一输入上已修复 · " + examples[0].pair.name
     if q.plan.watch and not value(new["stdout"]) and not value(old["stdout"]):
         return 0, "未观察到指定方法被调用"
@@ -284,12 +324,16 @@ def assess(reviews: list[Review]):
         if not check_available(probe, pair):
             yield replace(f, priority=0, support="承诺检查依赖已屏蔽的不稳定字段")
             continue
-        if reason := weak_input(probe, pair.old[0], pair.new[0]):
+        if not getattr(pair, "type_control", "") and (
+            reason := weak_input(probe, pair.old[0], pair.new[0])
+        ):
             yield replace(f, priority=0, support=reason)
             continue
         if f.kind == "not_fixed":
             examples = [
-                other for other in controls[channel(probe)] if independent(probe, other.probe)
+                other
+                for other in controls[channel(probe)]
+                if independent(probe, other.probe) and comparable(probe, other.probe)
             ]
             rank, reason = _fix(item, examples)
             group = (f.claim.id,)

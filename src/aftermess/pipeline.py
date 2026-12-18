@@ -244,6 +244,9 @@ def review(
         log.probe_sets["current"]["overlap"] += sum(i["stage"] == "included" for i in log.issues)
     promises = {c.id: c for c in extracted}
     reviews = []
+    type_controls = (
+        evidence.type_controls(probes, pairs) if normalize is normalization.normalize else {}
+    )
     for probe, pair in zip(probes, pairs, strict=True):
         function = functions[probe.plan.target]
         entry = {"probe": pair.name, "function": function}
@@ -273,6 +276,7 @@ def review(
                 function=function,
                 stream=stream,
                 reasons=reasons,
+                type_control=type_controls.get(pair.name, ""),
             )
         else:
             normalized = normalize(pair, claim, announced_fields=fields)

@@ -111,45 +111,36 @@ def channel(probe: Probe):
             [plan.entry, plan.env, plan.receiver, plan.watch, plan.stubs, operations],
             sort_keys=True,
         ),
-        _shape(args),
-        _shape(kwargs),
+        len(args),
+        tuple(sorted(kwargs)),
     )
+
+
+def comparable(probe, other):
+    """Comparisons of content also need the same argument representation."""
+    return tuple(map(_shape, _inputs(probe))) == tuple(map(_shape, _inputs(other)))
 
 
 def independent(probe, other):
     return json.dumps(_inputs(probe), sort_keys=True) != json.dumps(_inputs(other), sort_keys=True)
 
 
-def _presentation(data):
+def _content(data):
+    if isinstance(data, str):
+        # Treat frame-only lines as decoration. A sign on a number is still content.
+        unframed = re.sub(r"(?m)^[ \t]*[+|=-]{2,}[ \t]*$", "", data)
+        return re.sub(r"[\s\u2500-\u257f]+", "", unframed).casefold()
     if isinstance(data, dict):
-        return {
-            k: _presentation(v)
-            if k not in {"message", "detail", "description", "stderr", "stdout"}
-            or not isinstance(v, str)
-            else _words(v)
-            for k, v in data.items()
-        }
-    if isinstance(data, list):
-        return [_presentation(v) for v in data]
-    return data
-
-
-def _words(text):
-    return re.findall(r"[-+]?\d+(?:\.\d+)?|https?://\S+", text)
+        return {k: _content(v) for k, v in data.items()}
+    if isinstance(data, (tuple, list)):
+        return type(data)(_content(v) for v in data)
+    return type(data), data
 
 
 def presentation_only(probe, pair):
-    """Preserve any distinct data, status, numeric value, or lost input as evidence."""
+    """Ignore only whitespace, case and framing characters. Preserve actual words."""
     old, new = pair.old[0], pair.new[0]
     if old == new or old["exception"] or new["exception"] or old["exit_code"] != new["exit_code"]:
         return False
     left, right = value(old["stdout"]), value(new["stdout"])
-    if isinstance(left, str) and isinstance(right, str):
-        plain = r"[\s│─┌└┐┘╭╮╯╰═║╔╗╚╝+*|=-]+"
-        return (
-            re.sub(plain, " ", left).strip() == re.sub(plain, " ", right).strip()
-            or probe.plan.observe == "stdout"
-            and _words(left) == _words(right)
-            and bool(left) == bool(right)
-        )
-    return type(left) is type(right) and _presentation(left) == _presentation(right)
+    return type(left) is type(right) and _content(left) == _content(right)
