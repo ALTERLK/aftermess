@@ -150,10 +150,26 @@ def _missing(run: Observation, function: str) -> bool:
 
 def environment_error(run: Observation) -> str:
     """Group setup failures without suppressing arbitrary value or type errors."""
+    return error_details(run)[0]
+
+
+def _owner(kind, message):
+    if kind in {"AttributeError", "TypeError"}:
+        match = re.search(
+            r"'(?:types\.)?(SimpleNamespace|str|int|dict|list|NoneType|float|bool|tuple|bytes|set)' object (?:has no attribute|is not)\b",
+            message,
+        )
+        if match:
+            return match[1]
+    return None
+
+
+def error_details(run: Observation) -> tuple[str, str | None]:
+    """Identify both the failure category and the type named by an operation error."""
     kind = run["exception"] or ""
     message = run["message"] or ""
     if kind:
-        return _failure_reason(kind, message)
+        return _failure_reason(kind, message), _owner(kind, message)
     # Public clients keep unhandled failures alongside the response or command output.
     if '"stderr"' in run["stdout"] or '"exception"' in run["stdout"]:
         data = value(run["stdout"])
@@ -171,7 +187,7 @@ def environment_error(run: Observation) -> str:
                     reply["stderr"],
                 )
             ):
-                return "调用签名不匹配"
+                return "调用签名不匹配", None
             if not (
                 isinstance(reply.get("exception"), str) and isinstance(reply.get("message"), str)
             ):
@@ -180,8 +196,8 @@ def environment_error(run: Observation) -> str:
             http = type(reply.get("status")) is int and reply["status"] >= 500
             if command or http:
                 if reason := _failure_reason(reply["exception"], reply["message"]):
-                    return reason
-    return ""
+                    return reason, _owner(reply["exception"], reply["message"])
+    return "", None
 
 
 def _failure_reason(kind: str, message: str) -> str:
@@ -201,10 +217,7 @@ def _failure_reason(kind: str, message: str) -> str:
         message,
     ):
         return "调用签名不匹配"
-    if kind == "AttributeError" and re.search(
-        r"'(?:types\.)?(?:SimpleNamespace|str|int|dict|list|NoneType|float|bool|tuple|bytes|set)' object has no attribute\b",
-        message,
-    ):
+    if _owner(kind, message):
         return "调用类型不匹配"
     if kind == "TypeError" and re.search(
         r"unsupported operand type|indices must be integers|is not (?:subscriptable|iterable|callable)"

@@ -7,8 +7,16 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
 from .compare import check_available, failed_entry, lost_text, passes
-from .normalize import environment_error, value
-from .quality import channel, comparable, independent, presentation_only, weak_input
+from .normalize import environment_error, error_details, value
+from .quality import (
+    channel,
+    comparable,
+    independent,
+    presentation_only,
+    supplied_types,
+    type_compatible,
+    weak_input,
+)
 from .quality import invalid_call as _invalid_call
 from .runner import outcome
 from .schema import Claim, Finding, Pair, Probe
@@ -25,11 +33,23 @@ class Review:
 MIN_PRIORITY = 3
 
 
+def argument_mismatch(probe, pair):
+    """A successful branch elsewhere cannot validate an incompatible supplied value."""
+    owners = {error_details(r)[1] for r in (pair.old[0], pair.new[0])} - {None, "NoneType"}
+    return bool(owners and owners.intersection(supplied_types(probe)))
+
+
+def _null_failure(probe, pair):
+    return all(
+        error_details(r)[1] == "NoneType" for r in pair.old + pair.new
+    ) and "NoneType" in supplied_types(probe)
+
+
 def type_controls(probes: list[Probe], pairs: list[Pair]) -> dict[str, str]:
     """Before discarding a type failure, find another input accepted via the same channel."""
     errors = defaultdict(list)
     for q, p in zip(probes, pairs, strict=True):
-        if p.old and p.new and all(environment_error(r) == "调用类型不匹配" for r in p.old + p.new):
+        if p.old and p.new and _null_failure(q, p):
             errors[channel(q)].append((q, p.name))
     controls = {}
     if not errors:
@@ -54,7 +74,7 @@ def type_controls(probes: list[Probe], pairs: list[Pair]) -> dict[str, str]:
         if "Blocked by local offline run:" in run["stdout"]:
             continue
         for other, name in matches:
-            if name not in controls and independent(q, other):
+            if name not in controls and independent(q, other) and type_compatible(other, q):
                 controls[name] = p.name
     return controls
 
@@ -103,7 +123,9 @@ def _fix(item, examples):
     if check and passes(check, new, old, adapter):
         return 0, "原本就满足检查，无法确认存在待修复的问题"
     if check and (control := getattr(pair, "type_control", "")):
-        return 5, "同一调用方式下，另一输入在新版正常返回 · " + control
+        if check.op == "no_error" or _grounded(item):
+            return 5, "同一调用方式下，另一输入在新版正常返回 · " + control
+        return 2, "类型错误与承诺原文或检查缺少对应关系 · " + control
     if item.finding.needs_control and not examples:
         return 0, "结果相同，缺少同一承诺下的独立成功对照"
     if q.mutation and _document_changed(q):

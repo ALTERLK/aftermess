@@ -321,6 +321,9 @@ def review(
                 reasons=reasons,
                 type_control=type_controls.get(pair.name, ""),
             )
+            if normalized is not None and evidence.argument_mismatch(probe, normalized):
+                normalized = None
+                reasons = ["无法评估：调用类型不匹配"]
         else:
             normalized = normalize(pair, claim, announced_fields=fields)
         if normalized is None:
