@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
-from .compare import _failed_entry, lost_text, passes
+from .compare import check_available, failed_entry, lost_text, passes
 from .normalize import value
 from .quality import channel, independent, presentation_only, weak_input
 from .quality import invalid_call as _invalid_call
@@ -34,9 +34,10 @@ def _control(item):
     adapter = item.probe.plan.adapter
     return (
         not item.finding
+        and check_available(item.probe, item.pair)
         and not _invalid_call(old)
         and not _invalid_call(new)
-        and not _failed_entry(value(new["stdout"]), adapter)
+        and not failed_entry(value(new["stdout"]), adapter)
         and not passes(check, old, old, adapter)
         and passes(check, new, old, adapter)
     )
@@ -92,7 +93,7 @@ def _fix(item, examples):
         return 4, "旧版通过检查，新版未通过"
     if q.plan.watch and check and not q.mutation and not new["exception"] and value(new["stdout"]):
         return 4, "实际调用所传的参数不符合承诺检查"
-    if adapter in {"http", "cli", "scenario"} and _failed_entry(value(new["stdout"]), adapter):
+    if adapter in {"http", "cli", "scenario"} and failed_entry(value(new["stdout"]), adapter):
         return 4, "公共入口返回失败状态且未通过检查"
     if adapter not in {"direct", "public", "scenario", "sequence"} or q.plan.observe in {
         "calls",
@@ -245,7 +246,7 @@ def _side(item, examined, losses, accepted):
     if source == "state" and plan.adapter == "scenario":
         if effect := _state_difference(q, before, after):
             return effect
-    if _failed_entry(after, plan.adapter) and not _failed_entry(before, plan.adapter):
+    if failed_entry(after, plan.adapter) and not failed_entry(before, plan.adapter):
         return 5, "公共入口在相同输入下返回新的失败状态", "entry failure"
     shape = f"{type(before).__name__} → {type(after).__name__}"
     if before and not after and type(before) is not type(after):
@@ -280,6 +281,9 @@ def assess(reviews: list[Review]):
         if f is None:
             continue
         probe, pair = item.probe, item.pair
+        if not check_available(probe, pair):
+            yield replace(f, priority=0, support="承诺检查依赖已屏蔽的不稳定字段")
+            continue
         if reason := weak_input(probe, pair.old[0], pair.new[0]):
             yield replace(f, priority=0, support=reason)
             continue
