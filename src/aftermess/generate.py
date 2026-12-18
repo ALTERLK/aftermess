@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import boundaries, branches, model, mutate, replay
+from . import boundaries, branches, entrypoints, model, mutate, replay
 from .schema import Claim, Context, Plan, Probe, Target, parse_plans
 
 # Bound response size when a single commit touches many definitions.
@@ -24,7 +24,11 @@ def _function(t: Target) -> dict:
 
 
 def _key(p: Probe) -> str:
-    return json.dumps([p.plan.receiver, p.args, p.kwargs], sort_keys=True, allow_nan=False)
+    return json.dumps(
+        [p.plan.adapter, p.plan.entry, p.plan.receiver, p.args, p.kwargs],
+        sort_keys=True,
+        allow_nan=False,
+    )
 
 
 def _coverage(plans: list[Plan], claims: list[Claim], targets: set[str]) -> None:
@@ -75,7 +79,16 @@ def plan(
         batch = ctx.planning_targets[start : start + _BATCH_SIZE]
         ids = {t.id for t in batch}
         linked = [c for c in claims if c.target in ids]
-        plans.extend(_batch(linked, batch, provider=provider, cache_dir=cache_dir, issues=issues))
+        plans.extend(
+            _batch(
+                linked,
+                batch,
+                provider=provider,
+                cache_dir=cache_dir,
+                issues=issues,
+                entries=entrypoints.describe(ctx.entries, ids),
+            )
+        )
     plans = [replace(p, target=ctx.aliases.get(p.target, p.target)) for p in plans]
     # A literal replay takes precedence over a synthesized ordinary input.
     local = [*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)]
@@ -85,11 +98,13 @@ def plan(
     unique = {}
     containers = [m for p in ctx.replays for m in mutate.containers(p)]
     for p in (*local, *bounds, *containers, *plans, *extra, *projected):
+        p = entrypoints.route(ctx, p, issues)
         key = json.dumps(
             [
                 p.target,
                 p.claim_id,
                 p.adapter,
+                p.entry,
                 p.receiver,
                 p.args,
                 p.kwargs,
@@ -111,13 +126,15 @@ def _batch(
     provider: model.Provider | None,
     cache_dir: Path,
     issues: list[dict] | None = None,
+    entries=(),
 ) -> list[Plan]:
     data = model.request_json(
         model.prompt("generate"),
         {
             "claims": [asdict(c) for c in claims],
             "functions": [_function(t) for t in functions],
-            "adapters": ["direct", "mock", "sequence"],
+            "adapters": ["direct", "mock", "sequence", "cli", "http", "public"],
+            "entries": entries,
         },
         provider=provider,
         cache_dir=cache_dir,

@@ -75,7 +75,7 @@ def _load(binding, receiver):
     return getattr(obj, leaf)
 
 
-def main(data):
+def main(data, dispatch=None):
     config = json.loads(data)
     binding = config["bindings"][os.environ["AFTERMESS_REVISION"]]
     calls = []
@@ -83,20 +83,24 @@ def main(data):
     if config["mock"]:
         steps, receiver = _value([steps, receiver], calls)
     observe = config["observe"]
-    with ExitStack() as stack, asyncio.Runner() as loop:
-        if observe != "stdout":
+    with ExitStack() as stack:
+        loop = stack.enter_context(asyncio.Runner())
+        if observe != "stdout" or dispatch:
             stream = stack.enter_context(TemporaryFile("w+", encoding="utf-8"))
             stack.enter_context(redirect_stdout(stream))
-        target = _load(binding, receiver)
-        for step in steps:
-            invoke = getattr(target.__self__, step["method"]) if "method" in step else target
-            for _ in range(step.get("repeat", 1)):
-                result = invoke(*step.get("args", []), **step.get("kwargs", {}))
-                if inspect.iscoroutine(result):
-                    result = loop.run(result)
-                if isinstance(result, Iterator):
-                    result = list(result)
-    if observe == "stdout":
+        if dispatch:
+            result = dispatch(config, binding, loop, stack, _load)
+        else:
+            target = _load(binding, receiver)
+            for step in steps:
+                invoke = getattr(target.__self__, step["method"]) if "method" in step else target
+                for _ in range(step.get("repeat", 1)):
+                    result = invoke(*step.get("args", []), **step.get("kwargs", {}))
+                    if inspect.iscoroutine(result):
+                        result = loop.run(result)
+                    if isinstance(result, Iterator):
+                        result = list(result)
+    if observe == "stdout" and not dispatch:
         return
     if observe == "exception":
         result = None
