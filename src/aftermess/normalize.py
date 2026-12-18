@@ -115,10 +115,24 @@ def environment_error(run: Observation) -> str:
     if kind:
         return _failure_reason(kind, message)
     # Public clients keep unhandled failures alongside the response or command output.
-    if '"exception"' in run["stdout"] and '"message"' in run["stdout"]:
+    if '"stderr"' in run["stdout"] or '"exception"' in run["stdout"]:
         data = value(run["stdout"])
         for reply in data if isinstance(data, list) else (data,):
-            if not isinstance(reply, dict) or not (
+            if not isinstance(reply, dict):
+                continue
+            # Argument parsers exit before application code receives any input.
+            if (
+                reply.get("exit_code") == 2
+                and "stdout" in reply
+                and isinstance(reply.get("stderr"), str)
+                and re.search(r"(?im)^usage:\s", reply["stderr"])
+                and re.search(
+                    r"(?im)\berror:\s+(?:argument\b|the following arguments|unrecognized arguments|ambiguous option|one of the arguments)",
+                    reply["stderr"],
+                )
+            ):
+                return "调用签名不匹配"
+            if not (
                 isinstance(reply.get("exception"), str) and isinstance(reply.get("message"), str)
             ):
                 continue

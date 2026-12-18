@@ -36,6 +36,50 @@ def test_transient_windows_lock_retries_cleanup_only(monkeypatch, tmp_path):
     folder.cleanup.assert_called_once()
 
 
+def test_unregistered_empty_tree_can_be_used_again_after_a_transient_lock(tmp_path, monkeypatch):
+    checkout = tmp_path / "tree"
+    checkout.mkdir()
+    git = Mock(side_effect=[ValueError("failed to delete: Permission denied"), b"worktree other\0"])
+    monkeypatch.setattr(runner, "git", git)
+    real = Path.rmdir
+    attempts = []
+
+    def unlock(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError("busy")
+        return real(path)
+
+    monkeypatch.setattr(Path, "rmdir", unlock)
+    monkeypatch.setattr(runner.time, "sleep", Mock())
+    runner._remove_worktree(tmp_path, checkout)
+    assert not checkout.exists() and attempts == [checkout, checkout] and git.call_count == 2
+
+
+def test_registered_directory_is_retried_without_direct_removal(tmp_path, monkeypatch):
+    record = b"worktree " + os.fsencode(tmp_path) + b"\0HEAD abcd\0"
+    git = Mock(side_effect=[ValueError("Permission denied"), record, b""])
+    monkeypatch.setattr(runner, "git", git)
+    monkeypatch.setattr(runner.time, "sleep", Mock())
+    runner._remove_worktree(tmp_path, tmp_path)
+    assert git.call_count == 3 and git.call_args_list[-1] == git.call_args_list[0]
+    assert tmp_path.is_dir()
+    git.side_effect = ValueError("invalid revision")
+    with pytest.raises(ValueError, match="invalid revision"):
+        runner._remove_worktree(tmp_path, tmp_path)
+    assert git.call_count == 4
+
+
+def test_unregistered_directory_with_files_is_not_erased(tmp_path, monkeypatch):
+    git = Mock(side_effect=[ValueError("Permission denied"), b""])
+    monkeypatch.setattr(runner, "git", git)
+    keep = tmp_path / "keep"
+    keep.write_bytes(b"data")
+    with pytest.raises(OSError):
+        runner._remove_worktree(tmp_path, tmp_path)
+    assert keep.read_bytes() == b"data"
+
+
 def test_run_pair_supports_non_adjacent_revisions_in_either_order(box, monkeypatch):
     box.commit("VERSION = 3\n", "Third")
     (box.repo / "sample.py").write_bytes(b"VERSION = 999\n")

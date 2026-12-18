@@ -9,6 +9,8 @@ import hashlib
 import http.client
 import json
 import os
+import ssl
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -100,6 +102,16 @@ def _post(endpoint: str, key: str, body: dict) -> dict:
         connection.close()
 
 
+def _send(endpoint: str, key: str, body: dict) -> dict:
+    """Retry only a broken connection, up to three times. Custom providers handle their own budget."""
+    for delay in (4, 8, 16):
+        try:
+            return _post(endpoint, key, body)
+        except (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError):
+            time.sleep(delay)
+    return _post(endpoint, key, body)
+
+
 def _store(path: Path, result: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = NamedTemporaryFile(dir=path.parent, delete=False)
@@ -152,7 +164,7 @@ def request_json(
     except (FileNotFoundError, ValueError):
         pass
 
-    send = _post if provider is None else provider
+    send = _send if provider is None else provider
     raw = send(endpoint, _setting("AFTERMESS_API_KEY"), body)
     try:
         choice = raw["choices"][0]

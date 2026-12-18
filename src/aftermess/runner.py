@@ -111,8 +111,8 @@ def stop_process(proc: subprocess.Popen) -> None:
 
 
 @contextmanager
-def _run_directory(parent: Path):
-    folder = TemporaryDirectory(dir=parent)
+def _run_directory(parent: Path | None, prefix: str | None = None):
+    folder = TemporaryDirectory(dir=parent, prefix=prefix)
     try:
         yield Path(folder.name)
     finally:
@@ -122,7 +122,7 @@ def _run_directory(parent: Path):
                 folder.cleanup()
                 break
             except OSError as exc:
-                if getattr(exc, "winerror", None) != 32:
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 time.sleep(delay)
         else:
@@ -199,10 +199,54 @@ def run_once(
         }
 
 
+def _remove_worktree(repo, tree):
+    """A Windows directory handle may outlive the process, even after Git detaches it."""
+    registered = True
+    error = None
+    for delay in (0, 0.05, 0.1, 0.2, 0.4, 0.8, 1.6):
+        if delay:
+            time.sleep(delay)
+        if registered:
+            try:
+                git(repo, "worktree", "remove", "--force", str(tree))
+                return
+            except ValueError as exc:
+                if not any(
+                    x in str(exc).lower()
+                    for x in (
+                        "permission denied",
+                        "access is denied",
+                        "used by another process",
+                        "device or resource busy",
+                        "sharing violation",
+                    )
+                ):
+                    raise
+                error = exc
+                records = git(repo, "worktree", "list", "--porcelain", "-z").split(b"\0")
+                registered = any(
+                    Path(os.fsdecode(row[9:])).resolve() == tree.resolve()
+                    for row in records
+                    if row.startswith(b"worktree ")
+                )
+        if not registered:
+            # Git may have unregistered the tree and removed every file except the
+            # checkout directory. Do not force removal of any remaining contents.
+            try:
+                tree.rmdir()
+            except FileNotFoundError:
+                return
+            except PermissionError as exc:
+                error = exc
+            else:
+                return
+    raise error
+
+
 def _clean(repo, tree, sha):
     state = git(tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all")
     if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
-        git(repo, "worktree", "remove", "--force", str(tree))
+        _remove_worktree(repo, tree)
         git(repo, "worktree", "add", "--detach", str(tree), sha)
 
 
@@ -338,11 +382,11 @@ def run_pair(
     with ExitStack() as stack:
         trees = []
         for side, sha in zip(("old", "new"), revisions, strict=True):
-            folder = stack.enter_context(TemporaryDirectory(dir=worktrees_dir, prefix=side + "-"))
+            folder = stack.enter_context(_run_directory(worktrees_dir, prefix=side + "-"))
             tree = Path(folder) / repo.name
             trees.append(tree)
             git(repo, "worktree", "add", "--detach", str(tree), sha)
-            stack.callback(git, repo, "worktree", "remove", "--force", str(tree))
+            stack.callback(_remove_worktree, repo, tree)
         envs = [placeholders(tree) for tree in trees]
         for script in scripts:
             with script.open("rb") as stream:

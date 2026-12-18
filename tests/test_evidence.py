@@ -136,3 +136,134 @@ def test_method_observation_requires_a_call_and_can_verify_unchanged_values():
     seen = result("observed", '[{"delay":5}]', '[{"delay":5}]')
     cards = pipeline.review([item, item], [missing, seen], {"x": "api.py:save"}, [claim], ())
     assert [c.finding.evidence.name for c in cards] == ["observed"]
+
+
+def test_same_resolved_error_is_not_an_extra_effect_at_its_public_caller():
+    claim = Claim("k", "Accept surrounding whitespace.", "fix", "child", "names", "read")
+    seed = Plan(
+        "child", adapter="public", entry="public:mod.py:read", claim_id="k", check=Check("no_error")
+    )
+    probes = [
+        Probe(seed, [" red "], {}),
+        Probe(Plan("top"), [" red "], {}),
+        Probe(Plan("top"), ["blue "], {}),
+        Probe(Plan("top", env={"MODE": "other"}), [" red "], {}),
+    ]
+    samples = [
+        result(name, "", color)
+        for name, color in (
+            ("seed", "red"),
+            ("repeat", "red"),
+            ("distinct", "blue"),
+            ("mode", "red"),
+        )
+    ]
+    for sample in samples:
+        sample.old[0].update(exception="ValueError", exit_code=1)
+    diagnostics = pipeline.Diagnostics()
+    pipeline.review(
+        probes,
+        samples,
+        {"child": "low.py:unpack", "top": "mod.py:read"},
+        [claim],
+        (),
+        diagnostics=diagnostics,
+    )
+    assert {r["probe"] for r in diagnostics.candidates if not r["priority"]} == {"repeat"}
+
+
+def test_more_output_does_not_disprove_a_specific_invariant():
+    claim = Claim(
+        "n", "The identifier stays visible.", "unchanged", "t", "values", "keep identifier"
+    )
+    plan = Plan("t", claim_id="n", check=Check("contains", "red"))
+    items = [Probe(plan, ["1"], {}), Probe(plan, ["2"], {})]
+    log = pipeline.Diagnostics()
+    cards = pipeline.review(
+        items,
+        [result("a", "red", "red blue"), result("b", "red", "blue")],
+        {"t": "m.py:f"},
+        [claim],
+        (),
+        diagnostics=log,
+    )
+    assert [c.finding.evidence.name for c in cards] == ["b"]
+    assert log.candidates[0]["priority"] == 0
+
+
+def test_redirected_result_needs_evidence_for_the_entrys_contract():
+    claim = Claim("k", "Decode optional records.", "fix", "t", "records", "decoded")
+    plan = Plan(
+        "t",
+        adapter="public",
+        origin="public:mod.py:show",
+        entry="public:mod.py:show",
+        claim_id="k",
+        check=Check("equals", 17),
+    )
+    items = [
+        Probe(plan, ["record"], {}),
+        Probe(Plan("t", check=Check("equals", 17)), ["17"], {}),
+        Probe(Plan("t", claim_id="k", check=Check("contains", "not specified")), ["abc"], {}),
+    ]
+    log = pipeline.Diagnostics()
+    assert not pipeline.review(
+        items,
+        [result("same", "done", "done"), result("improved", "0", "17"), result("other", "0", "0")],
+        {"t": "m.py:decode"},
+        [claim],
+        (),
+        diagnostics=log,
+    )
+    assert len(log.candidates) == 3 and all(not c["priority"] for c in log.candidates)
+
+
+def test_forwarding_needs_a_matched_control_and_actual_calls_on_both_sides():
+    claim = Claim("c", "Forward pages.", "fix", "x", "pages", "forward")
+    plan = Plan(
+        "x",
+        adapter="http",
+        origin="forward:pages",
+        claim_id="c",
+        check=Check("contains", {"pages": 4}),
+        watch={"class": "Printer", "method": "print", "parameters": ["pages"]},
+    )
+    probes = [
+        Probe(p, [], {})
+        for p in [plan, plan, plan, replace(plan, stubs={"external": [{"return": "x"}]})]
+    ]
+    missed = '[{"pages":2}]'
+    log = pipeline.Diagnostics()
+    cards = pipeline.review(
+        probes,
+        [
+            result("control", missed, '[{"pages":4}]'),
+            result("empty", missed, "[]"),
+            result("missed", missed, missed),
+            result("separate", missed, missed),
+        ],
+        {"x": "api.py:submit"},
+        [claim],
+        (),
+        diagnostics=log,
+    )
+    assert [c.finding.evidence.name for c in cards] == ["missed"]
+    assert {r["probe"] for r in log.candidates if not r["priority"]} == {"empty", "separate"}
+
+
+def test_repeated_results_and_persisted_state_have_distinct_evidence():
+    steps = [{"op": "call"}, {"op": "method"}] * 2
+    probes = [
+        Probe(Plan("x", adapter="scenario", origin="state:" + key), steps, {})
+        for key in ("repeat", "options", "delete")
+    ]
+    rows = [
+        result(name, "[1,1,1,1]", text)
+        for name, text in (
+            ("repeat", "[1,1,0,1]"),
+            ("state", "[1,1,0,2]"),
+            ("same_effect", "[1,1,2,1]"),
+        )
+    ]
+    cards = pipeline.review(probes, rows, {"x": "event.py:write"}, [], ())
+    assert [c.finding.evidence.name for c in cards] == ["state", "repeat"]

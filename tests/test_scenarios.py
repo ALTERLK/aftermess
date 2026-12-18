@@ -375,3 +375,67 @@ def test_async_boundary_returns_replies_and_stream_interruptions():
         assert data == ["first", "second"]
 
     asyncio.run(run())
+
+
+def test_redundant_receiver_and_shared_folder_inputs_use_real_state(box):
+    old_source = """from pathlib import Path
+
+class Ledger:
+    def __init__(self, folder):
+        self.path=Path(folder)
+    def value(self):
+        return int(self.path.read_text()) if self.path.exists() else 0
+
+def collect(folder, ledger, *, copies=1):
+    total=ledger.value()+len(list(folder.glob('*.log')))*copies
+    ledger.path.write_text(str(total))
+    return total
+"""
+    old = box.commit(old_source, "Before")
+    new = box.commit(old_source.replace("return total", "return total + 10"), "After")
+    ctx = context.collect(box.repo, old, new)
+    key = next(t.id for t in ctx.targets if t.function == "collect")
+    first = {"op": "write", "path": "data/example.log", "text": "a"}
+    create = {"op": "new", "class": "Ledger", "args": [{"$strpath": "ledger"}], "save": "book"}
+    call = {"op": "call", "on": "book", "args": [{"$path": "data"}, {"$ref": "book"}]}
+    inspect_value = {"op": "method", "on": "book", "method": "value", "record": False}
+    raw = Plan(key, adapter="scenario", claim_id="k", args=[first, create, call, inspect_value])
+    plain = scenarios.shared_argument(ctx, raw)
+    assert "on" not in plain.args[2] and raw.args[2]["on"] == "book"
+    other = replace(raw, args=[first, create, {**call, "on": "unknown"}])
+    with pytest.raises(ValueError, match="Wrong target receiver"):
+        adapters.render(Probe(other, scenarios.shared_argument(ctx, other).args, {}), ctx)
+    # Removing a redundant receiver must not allow references from the writer.
+    late = scenarios.shared_argument(
+        ctx, replace(raw, args=[first, create, call, {"op": "upgrade"}, call])
+    )
+    with pytest.raises(ValueError, match="Unknown state reference"):
+        adapters.render(Probe(late, late.args, {}), ctx)
+    another = replace(plain, args=[first, create, {**plain.args[2], "kwargs": {"copies": 3}}])
+    variants = list(scenarios.file_variants(ctx, [other, plain, another]))
+    assert [p.origin for p in variants] == [
+        "state:repeat",
+        "state:options",
+        "state:delete",
+        "state:upgrade",
+    ]
+    assert all(not v.claim_id and not v.check and not v.mutations for v in variants)
+    pairs = run_scripts(box, ctx, variants)
+    assert all(r.stable for r in pairs)
+    assert [json.loads(r.old[0]["stdout"]) for r in pairs] == [
+        [1, 1, 2, 2],
+        [1, 1, 4, 4],
+        [2, 2, 3, 3],
+        [2, 2],
+    ]
+    assert [json.loads(r.new[0]["stdout"]) for r in pairs] == [
+        [11, 1, 12, 2],
+        [11, 1, 14, 4],
+        [12, 2, 13, 3],
+        [12, 2],
+    ]
+    assert not list(
+        scenarios.file_variants(
+            ctx, [replace(plain, args=[{**first, "path": "outside.log"}, create, *plain.args[2:]])]
+        )
+    )

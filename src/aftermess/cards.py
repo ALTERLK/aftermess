@@ -24,8 +24,9 @@ def _input(finding: Finding) -> dict:
     }
 
 
-def _cause(finding: Finding) -> tuple:
-    group = (finding.kind, finding.probe.plan.target)
+def _cause(finding: Finding, function: str = "") -> tuple:
+    # Local aliases can resolve to the same function after a rename.
+    group = (finding.kind, function or finding.probe.plan.target)
     if finding.group:
         return (*group, *finding.group)
     if finding.cause:
@@ -60,7 +61,7 @@ def select(
     for finding in sorted(findings, key=_priority):
         if len(selected) >= min(3, limit):
             break
-        cause = _cause(finding)
+        cause = _cause(finding, names.get(finding.probe.plan.target, ""))
         if cause in seen:
             continue
         seen.add(cause)
