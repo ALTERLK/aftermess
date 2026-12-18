@@ -57,11 +57,19 @@ def test_threshold_rejects_weak_backfill_and_keeps_an_observed_state_change():
 
 
 @pytest.mark.parametrize(
-    "kind", ["str", "dict", "list", "int", "NoneType", "types.SimpleNamespace"]
+    "kind,arg",
+    [
+        ("str", "x"),
+        ("dict", {}),
+        ("list", []),
+        ("int", 1),
+        ("NoneType", None),
+        ("types.SimpleNamespace", "x"),
+    ],
 )
-def test_cannot_assess_missing_builtin_or_stub_attributes(kind):
+def test_cannot_assess_missing_builtin_or_stub_attributes(kind, arg):
     err = AttributeError(f"'{kind}' object has no attribute 'save'")
-    chosen, log = review([Probe(Plan("f"), ["x"], {})], [sample("a", err, err)])
+    chosen, log = review([Probe(Plan("f"), [arg], {})], [sample("a", err, err)])
     assert not chosen and not log.candidates
     assert log.as_dict()["unevaluable_count"] == 1
 
@@ -392,8 +400,56 @@ def test_input_shape_is_checked_outside_the_null_position():
     assert not items and log.unevaluable[0]["probe"] == "a"
 
 
-def test_supplied_builtin_type_error_is_unusable_even_if_only_one_version_raises():
-    q = Probe(Plan("f", origin="boundary:n"), [5], {})
-    err = TypeError("'int' object is not a context manager")
-    items, log = review([q], [sample("a", 0, err)])
-    assert not items and log.unevaluable[0]["probe"] == "a"
+@pytest.mark.parametrize(
+    "arg,error",
+    [
+        ({"label": "blue"}, AttributeError("'dict' object has no attribute 'label'")),
+        (5, TypeError("'int' object is not a context manager")),
+        (None, TypeError("'NoneType' object is not iterable")),
+    ],
+)
+@pytest.mark.parametrize("old_ok", [True, False])
+def test_only_one_version_rejects_the_supplied_type(arg, error, old_ok):
+    probe = Probe(Plan("f"), [arg], {})
+    before, after = ("ok", error) if old_ok else (error, "ok")
+    chosen, log = review([probe], [sample("a", before, after)])
+    assert not log.unevaluable
+    assert [(c["kind"], c["status"]) for c in log.candidates] == [("side_effect", "出卡")]
+    assert [c.finding.kind for c in chosen] == ["side_effect"]
+
+
+def test_public_response_can_report_a_new_failure_on_the_request_type():
+    probe = Probe(
+        Plan("f", adapter="http"), [{"method": "POST", "path": "/", "json": {"id": 7}}], {}
+    )
+    ok = {"status": 200, "body": "ok"}
+    error = {
+        "status": 500,
+        "exception": "AttributeError",
+        "message": "'dict' object has no attribute 'id'",
+    }
+    items, log = review(
+        [probe, probe], [sample("changed", [ok], [error]), sample("same", [error], [error])]
+    )
+    assert [r["probe"] for r in log.unevaluable] == ["same"]
+    assert [(c.finding.evidence.name, c.finding.kind) for c in items] == [
+        ("changed", "side_effect")
+    ]
+
+
+def test_two_failures_must_name_the_same_supplied_type():
+    probe = Probe(Plan("f", origin="replay:unchanged:app.py"), [], {"record": {"n": 2}})
+    left = AttributeError("'dict' object has no attribute 'name'")
+    same = TypeError("'dict' object is not callable")
+    other = TypeError("'int' object is not iterable")
+    internal = AttributeError("'list' object has no attribute 'name'")
+    items, log = review(
+        [probe] * 3,
+        [
+            sample("same", left, same),
+            sample("other", left, other),
+            sample("internal", internal, internal),
+        ],
+    )
+    assert [r["probe"] for r in log.unevaluable] == ["same"]
+    assert [c.finding.evidence.name for c in items] == ["other"]

@@ -34,9 +34,9 @@ MIN_PRIORITY = 3
 
 
 def argument_mismatch(probe, pair):
-    """A successful branch elsewhere cannot validate an incompatible supplied value."""
-    owners = {error_details(r)[1] for r in (pair.old[0], pair.new[0])} - {None, "NoneType"}
-    return bool(owners and owners.intersection(supplied_types(probe)))
+    """Only a failure on the same supplied type in both revisions invalidates the call."""
+    old, new = (error_details(r)[1] for r in (pair.old[0], pair.new[0]))
+    return old == new and old not in (None, "NoneType") and old in supplied_types(probe)
 
 
 def _null_failure(probe, pair):

@@ -3,16 +3,16 @@
 import json
 import re
 
-from .normalize import environment_error, value
+from .normalize import error_details, value
 from .schema import Probe
 
 
 def invalid_call(run):
-    return environment_error(run) in {
-        "调用签名不匹配",
-        "调用类型不匹配",
-        "外部响应配置不足",
-    } or (
+    reason, owner = error_details(run)
+    # A failed operation on a built-in value is assessed across revisions.
+    if reason == "调用类型不匹配":
+        return owner in (None, "SimpleNamespace")
+    return reason in {"调用签名不匹配", "外部响应配置不足"} or (
         run["exception"] == "ImportError"
         and run["message"] == "Target unavailable in this revision"
     )
@@ -30,7 +30,10 @@ def weak_input(probe: Probe, old, new):
     """A validation error alone doesn't establish that a malformed request is useful."""
     if invalid_call(old) or invalid_call(new):
         return "调用参数不匹配或模拟对象缺少属性"
-    if new["exception"] in {"ValidationError", "ValueError", "ArgumentError", "TypeError"}:
+    if (
+        new["exception"] in {"ValidationError", "ValueError", "ArgumentError", "TypeError"}
+        and not error_details(new)[1]
+    ):
         if probe.type_mismatch:
             return "输入与参数注解不符，仅观察到校验错误"
         supplied = [*probe.kwargs.values(), *probe.plan.env.values()]
