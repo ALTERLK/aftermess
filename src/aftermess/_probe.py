@@ -11,14 +11,9 @@ from pathlib import Path
 from tempfile import TemporaryFile
 
 
-def _load(binding, receiver):
-    if binding is None:
-        raise ImportError("Target unavailable in this revision")
-    if binding.get("local"):
-        raise ImportError("Nested local functions cannot be imported directly")
+def _import_target(name, file):
     root = Path(os.environ["PYTHONPATH"]).resolve()
-    expected = (root / binding["file"]).resolve()
-    name = binding["module"]
+    expected = (root / file).resolve()
     spec = importlib.util.find_spec(name)
     if (
         not expected.is_relative_to(root)
@@ -30,6 +25,26 @@ def _load(binding, receiver):
     module = importlib.import_module(name)
     if Path(module.__file__).resolve() != expected:
         raise ImportError("Module origin changed during import")
+    return module
+
+
+def _check_import(name, file, offline):
+    root = Path(os.environ["PYTHONPATH"]).resolve()
+    with ExitStack() as stack:
+        stream = stack.enter_context(TemporaryFile("w+", encoding="utf-8"))
+        stack.enter_context(redirect_stdout(stream))
+        offline(stack)
+        module = _import_target(name, file)
+        origin = Path(module.__file__).resolve().relative_to(root)
+    print(json.dumps([module.__name__, origin.as_posix()]))
+
+
+def _load(binding, receiver):
+    if binding is None:
+        raise ImportError("Target unavailable in this revision")
+    if binding.get("local"):
+        raise ImportError("Nested local functions cannot be imported directly")
+    module = _import_target(binding["module"], binding["file"])
     *owners, leaf = binding["names"]
     if not owners:
         return vars(module)[leaf]

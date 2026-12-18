@@ -19,11 +19,19 @@ class CaseResult:
     plan: pipeline.PlanReport | None = None
     diagnostics: pipeline.Diagnostics = field(default_factory=pipeline.Diagnostics)
 
+    @property
+    def excluded(self) -> bool:
+        return self.diagnostics.status in pipeline.EXCLUDED
+
     def as_dict(self) -> dict:
         if self.plan is not None:
             return {"id": self.id, **self.plan.as_dict()}
-        row = {"id": self.id, "cards": [cards.as_dict(c) for c in self.cards]}
-        if self.score is not None:
+        row = {
+            "id": self.id,
+            **self.diagnostics.outcome(self.cards),
+            "cards": [cards.as_dict(c) for c in self.cards],
+        }
+        if self.score is not None and not self.excluded:
             row["score"] = asdict(self.score)
         if self.diagnostics.as_dict():
             row["diagnostics"] = self.diagnostics.as_dict()
@@ -36,8 +44,13 @@ class Report:
 
     def as_dict(self) -> dict:
         result = {"cases": [case.as_dict() for case in self.cases]}
-        scores = [c.score for c in self.cases if c.score is not None]
-        if scores:
+        excluded = [
+            {"id": c.id, **c.diagnostics.outcome(c.cards)} for c in self.cases if c.excluded
+        ]
+        if excluded:
+            result["excluded_cases"] = excluded
+        scores = [c.score for c in self.cases if c.score is not None and not c.excluded]
+        if scores or (excluded and not any(c.plan for c in self.cases)):
             matched = sum(s.matched for s in scores)
             missed = sum(s.missed for s in scores)
             extra = sum(s.unlabelled for s in scores)
@@ -54,7 +67,7 @@ class Report:
                 "missed": missed,
                 "unlabelled": extra,
                 "weak_hits": weak,
-                "max_false_per_case": max(s.unlabelled for s in scores),
+                "max_false_per_case": max((s.unlabelled for s in scores), default=None),
                 "recall": matched / (matched + missed) if matched + missed else None,
                 "precision": matched / issued if issued else None,
                 "unstable": sum(len(c.diagnostics.unstable) for c in self.cases),
@@ -62,6 +75,37 @@ class Report:
                 "unavailable": dict(unavailable),
             }
         return result
+
+    def markdown(self) -> str:
+        """Render completed reviews, keeping exclusions visible beside scored cases."""
+        if any(c.plan for c in self.cases):
+            raise ValueError("A plan must be reviewed before writing a report")
+        data = self.as_dict()
+        lines = [
+            "# 检查报告",
+            "",
+            "| 案例 | 状态 | 原因 | 卡片 | 可比较探测 | 强卡命中 / 应检 |",
+            "| --- | --- | --- | ---: | ---: | ---: |",
+        ]
+        for case, row in zip(self.cases, data["cases"], strict=True):
+            score = row.get("score")
+            hits = f"{score['matched']} / {score['matched'] + score['missed']}" if score else "—"
+            cells = (
+                case.id,
+                row["status"],
+                row.get("reason", "—"),
+                len(case.cards),
+                case.diagnostics.comparable_count,
+                hits,
+            )
+            text = [" ".join(str(v).splitlines()).replace("|", r"\|") for v in cells]
+            lines.append("| " + " | ".join(text) + " |")
+        lines.extend(["", "无法评估和超出范围的案例不计入召回分母。"])
+        if totals := data.get("totals"):
+            denominator = totals["matched"] + totals["missed"]
+            recall = f"{totals['matched']} / {denominator}" if denominator else "—"
+            lines.append(f"参与评分 {totals['scored_cases']} 例，强卡召回 {recall}。")
+        return "\n".join(lines) + "\n"
 
 
 def _score(case: Path, selected: list[Card]) -> Score | None:
@@ -126,6 +170,12 @@ def _recorded(
     prior, keys = recordings.previous([*saved, *data.get("included", [])], old, new, text)
     batch = recordings.read(data, old, new, text, prior=keys)
     log.issues.extend(data.get("issues", []))
+    log.imports.extend(data.get("imports", []))
+    if data.get("status") in pipeline.EXCLUDED:
+        if batch.pairs or data["plans"] or not data.get("reason"):
+            raise ValueError("Inconsistent preflight result")
+        log.status, log.reason = data["status"], data["reason"]
+        return []
     return pipeline.review(
         batch.probes,
         batch.pairs,
@@ -158,8 +208,9 @@ def run_case(case: Path, *, recorded: dict | None = None, **options) -> CaseResu
             repo, meta["parent"], meta["commit"], text, diagnostics=log, **options
         )
     if isinstance(selected, pipeline.PlanReport):
-        return CaseResult(case.name, [], plan=selected)
-    return CaseResult(case.name, selected, _score(case, selected), diagnostics=log)
+        return CaseResult(case.name, [], plan=selected, diagnostics=log)
+    score = None if log.status in pipeline.EXCLUDED else _score(case, selected)
+    return CaseResult(case.name, selected, score, diagnostics=log)
 
 
 def evaluate(

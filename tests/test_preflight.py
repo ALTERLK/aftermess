@@ -1,0 +1,171 @@
+"""Import targets and run public commands with the same revision-local package rules."""
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from aftermess import adapters, context, pipeline, resources, runner
+from aftermess.schema import Plan, Probe
+
+
+def stage(box, file, code):
+    path = box.repo / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(code.encode())
+    box.git("add", "--", file)
+
+
+def scripts(box, ctx, *plans):
+    paths = []
+    for i, plan in enumerate(plans):
+        path = box.root / f"probe{i}.py"
+        path.write_bytes(adapters.render(Probe(plan, plan.args, {}), ctx).encode())
+        paths.append(path)
+    return runner.run_pair(box.repo, ctx.old, ctx.new, paths)
+
+
+@pytest.mark.parametrize(
+    "directory,init,relative,package",
+    [("src", False, True, "src"), ("src", True, False, "src"), ("src/pkg", True, True, "pkg")],
+)
+def test_package_context_survives_import_and_command_dispatch(
+    box, directory, init, relative, package
+):
+    if init:
+        stage(box, f"{directory}/__init__.py", "")
+    stage(box, f"{directory}/helper.py", "tag = 'item'\n")
+    file = f"{directory}/command.py"
+    common = "from .helper import tag\n" if relative else "tag = 'item'\n"
+    code = (
+        common
+        + """\
+import sys
+def label():
+    return [tag, __package__, __spec__.name, 1]
+if __name__ == "__main__":
+    print(*label(), sys.argv[1])
+"""
+    )
+    stage(box, file, code)
+    old = box.commit("pass\n", "Original")
+    stage(box, file, code.replace(", 1]", ", 2]"))
+    new = box.commit("pass\n", "Revised")
+    (box.repo / file).write_bytes(b"raise AssertionError('live file')\n")
+    ctx = context.collect(box.repo, old, new)
+    (target,) = ctx.targets
+    entry = next(e for e in ctx.entries if e.adapter == "cli")
+    direct = Plan(target.id)
+    command = Plan(target.id, adapter="cli", entry=entry.id, args=["one two"])
+    scene = Plan(target.id, adapter="scenario", args=[{"op": "cli", "args": ["one two"]}] * 2)
+    call, cli, sequence = scripts(box, ctx, direct, command, scene)
+    for i, side in enumerate(("old", "new"), 1):
+        module = package + ".command"
+        for run in getattr(call, side):
+            assert json.loads(run["stdout"]) == ["item", package, module, i]
+        for cmd, batch in zip(getattr(cli, side), getattr(sequence, side), strict=True):
+            result = json.loads(cmd["stdout"])
+            assert result == {
+                "exit_code": 0,
+                "stdout": f"item {package} {module} {i} one two\n",
+                "stderr": "",
+            }
+            assert json.loads(batch["stdout"]) == [result, result]
+
+
+def test_layout_is_per_revision_and_imports_are_checked_once_per_module(box):
+    path = "src/labels.py"
+    stage(box, path, "def first(): return __name__\ndef second(): return 1\n")
+    old = box.commit("from labels import first\nfirst()\n", "Before")
+    stage(box, "src/__init__.py", "")
+    stage(box, path, "def first(): return str(__name__)\ndef second(): return 2\n")
+    new = box.commit("from src.labels import first\nfirst()\n", "After")
+    ctx = context.collect(box.repo, old, new)
+    assert len(ctx.targets) == 2
+    target = next(t for t in ctx.targets if t.function == "first")
+    assert {c.revision for c in target.call_sites} == {old, new}
+    checks = runner.preflight(box.repo, ctx)
+    assert [c["module"] for c in checks] == ["labels", "src.labels"]
+    assert all(c["origin"] == path and c["ok"] for c in checks)
+    (pair,) = scripts(box, ctx, Plan(target.id))
+    assert [json.loads(side[0]["stdout"]) for side in (pair.old, pair.new)] == [
+        "labels",
+        "src.labels",
+    ]
+
+
+def test_preflight_imports_every_module_both_sides_before_any_request(box, offline):
+    stage(box, "extra.py", "def read(): return 1\n")
+    old = box.commit("import missing_sample_dependency\ndef parse(): return 1\n", "Before")
+    stage(box, "extra.py", "def read(): return 2\n")
+    new = box.commit("def parse(): return 2\n", "After")
+    opts = offline()
+    destination = box.root / "trees"
+    report = pipeline.audit(
+        box.repo, old, new, "Revised.", worktrees_dir=destination, plan_only=True, **opts
+    ).as_dict()
+    assert report["status"] == "无法评估"
+    assert "旧版 sample" in report["reason"] and "ModuleNotFoundError" in report["reason"]
+    assert "missing_sample_dependency" in report["reason"]
+    assert [(row["side"], row["module"], row["ok"]) for row in report["imports"]] == [
+        ("old", "extra", True),
+        ("old", "sample", False),
+        ("new", "extra", True),
+        ("new", "sample", True),
+    ]
+    assert not report["plans"] and not report["claims"]
+    opts["provider"].assert_not_called()
+    assert not opts["cache_dir"].exists()
+    assert not list(destination.iterdir()) and box.worktrees().count(b"worktree ") == 1
+
+
+def test_preflight_checks_existing_module_when_only_the_function_is_new(box):
+    old = box.commit("raise SystemExit(0)\n", "Before")
+    stage(box, "fresh.py", "def another(): return 1\n")
+    new = box.commit("def parse(): return 1\n", "After")
+    checks = runner.preflight(box.repo, context.collect(box.repo, old, new))
+    # Exiting successfully is not proof that the module finished importing.
+    assert [r["module"] for r in checks] == ["sample", "fresh", "sample"]
+    assert not checks[0]["ok"] and "退出码 0" in checks[0]["reason"]
+    assert all(c["ok"] for c in checks[1:])
+
+
+def test_setup_failure_skips_model_and_runner(box, offline):
+    old = box.commit("def first(): return 1\n", "Original")
+    new = box.commit("def first(): return 2\n", "Revised")
+    opts = offline()
+    log = pipeline.Diagnostics()
+    missing = Path(box.root, "missing-interpreter")
+    assert not pipeline.audit(
+        box.repo, old, new, "Review.", diagnostics=log, python=missing, **opts
+    )
+    assert log.status == "无法评估" and "missing-interpreter" in log.reason
+    opts["provider"].assert_not_called()
+
+
+def test_package_qualified_project_client_is_not_an_external_service():
+    files = {
+        "src/__init__.py": ast.parse(""),
+        "src/service.py": ast.parse("class LocalClient: pass"),
+        "src/main.py": ast.parse(
+            "from src.service import LocalClient\nLocalClient().chat.completions.create()"
+        ),
+    }
+    _, services, _ = resources.catalog(files, files)
+    assert not services
+
+
+def test_invalid_package_initializer_does_not_fall_back_to_bare_imports(box, offline):
+    stage(box, "src/__init__.py", "")
+    stage(box, "src/sub.py", "def active(): return 1\n")
+    old = box.commit("pass\n", "Before")
+    stage(box, "src/__init__.py", "if:\n")
+    stage(box, "src/sub.py", "def active(): return 2\n")
+    new = box.commit("pass\n", "After")
+    log = pipeline.Diagnostics()
+    opts = offline()
+    assert not pipeline.audit(box.repo, old, new, "Revised.", diagnostics=log, **opts)
+    assert log.status == "无法评估" and "新版 src.sub" in log.reason
+    assert "SyntaxError" in log.reason
+    opts["provider"].assert_not_called()

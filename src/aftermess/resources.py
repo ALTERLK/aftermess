@@ -175,7 +175,12 @@ def catalog(previous, current):
             )
         )
     files = previous.keys() | current.keys()
-    local = {f.removeprefix("src/").split("/")[0].removesuffix(".py") for f in files}
+    # Both the repository root and its source directory are on the import path.
+    local = {
+        path.split("/")[0].removesuffix(".py")
+        for f in files
+        for path in (f, f.removeprefix("src/"))
+    }
     services = set()
     variables = set()
     for tree in dict.fromkeys([*previous.values(), *current.values()]):

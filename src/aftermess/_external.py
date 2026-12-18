@@ -6,12 +6,16 @@ import importlib.machinery
 import io
 import json
 import os
+import subprocess
 import sys
+from functools import partial
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 
-def _reject_external(event, args):
+def _reject_external(event, args, *, version=None):
+    if event == "subprocess.Popen" and version and version(*args):
+        return
     if event in ("socket.connect", "socket.bind"):
         address = args[1]
         caller = sys._getframe(1)
@@ -35,6 +39,55 @@ def _reject_external(event, args):
         "os.forkpty",
     ) or event.startswith(("subprocess.", "os.exec", "os.spawn", "os.startfile", "os.posix_spawn")):
         raise PermissionError("Blocked by local offline run: " + event)
+
+
+def _offline(stack):
+    """Pin read-only version queries to the host binary, even on Windows."""
+    binary = os.environ.pop("AFTERMESS_GIT", "")
+    log = os.environ.pop("AFTERMESS_VERSION_LOG", "")
+    if not binary or not log:
+        sys.addaudithook(_reject_external)
+        return
+
+    # Never search the checkout, inherit a caller's loader options, or run a shell.
+    folder = os.path.dirname(log)
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=folder)
+    options = ("--version", "version")
+    names = {os.path.normcase(binary), "git"}
+    if os.name == "nt":
+        names.add("git.exe")
+
+    class VersionQuery(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            if (
+                rest
+                or kwargs.get("shell")
+                or kwargs.get("preexec_fn")
+                or not isinstance(args, (list, tuple))
+                or len(args) != 2
+                or args[1] not in options
+                or os.path.normcase(os.fsdecode(args[0])) not in names
+                or os.path.normcase(os.fsdecode(kwargs.get("executable") or binary)) not in names
+            ):
+                raise PermissionError("Blocked by local offline run: subprocess.Popen")
+            kwargs.update(executable=binary, cwd=folder, env=env)
+            super().__init__([binary, args[1]], **kwargs)
+
+    def permitted(executable, argv, cwd, environ):
+        if executable != binary or cwd != folder or environ is not env:
+            return False
+        for flag in options:
+            command = [binary, flag]
+            # Windows uses a command line in its audit event.
+            if argv == command or argv == subprocess.list2cmdline(command):
+                with open(log, "a", encoding="ascii") as stream:
+                    stream.write(flag + "\n")
+                return True
+        return False
+
+    sys.addaudithook(partial(_reject_external, version=permitted))
+    stack.enter_context(patch.object(subprocess, "Popen", VersionQuery))
 
 
 def _throw(spec, module):
@@ -208,7 +261,7 @@ def _project_clock(real, fake):
 
 def _install(config, stack, calls):
     """A script cannot ask the harness to replace a local implementation."""
-    sys.addaudithook(_reject_external)
+    _offline(stack)
     services = config["services"]
     for callback in config["callbacks"]:
         key = callback["id"]

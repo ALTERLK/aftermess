@@ -6,11 +6,10 @@ import keyword
 import re
 import textwrap
 from dataclasses import replace
-from importlib.resources import files
 from pathlib import PurePosixPath
 
 from . import scenarios, signatures
-from .runner import UPGRADE
+from .runner import UPGRADE, harness
 from .schema import Context, Definition, Probe, Target, _validate_json
 
 
@@ -19,21 +18,24 @@ def _name(name: str) -> None:
         raise ValueError(f"Invalid attribute: {name!r}")
 
 
-def _binding(target: Target, side: Definition | None) -> dict | None:
+def _source(ctx, revision, file):
+    path = PurePosixPath(file)
+    if path.is_absolute() or path.suffix != ".py" or ".." in path.parts or "\\" in file:
+        raise ValueError("Expected a repository-relative Python source file")
+    module = ctx.module(revision, file)
+    if not module.name:
+        raise ValueError("Missing module name")
+    for part in module.name.split("."):
+        if part == "__main__" and module.packaged and path.name == "__main__.py":
+            continue
+        _name(part)
+    return {"module": module.name, "file": file}
+
+
+def _binding(ctx: Context, revision: str, target: Target, side: Definition | None) -> dict | None:
     if not side:
         return None
-    path = PurePosixPath(side.file)
-    if path.is_absolute() or path.suffix != ".py" or ".." in path.parts or "\\" in side.file:
-        raise ValueError("Expected a repository-relative Python source file")
-    parts = list(path.with_suffix("").parts)
-    if parts[0] == "src" and len(parts) > 1:
-        parts.pop(0)
-    if parts[-1] == "__init__":
-        parts.pop()
-    if not parts:
-        raise ValueError("Missing module name")
-    for part in parts:
-        _name(part)
+    source_file = _source(ctx, revision, side.file)
     names = target.function.split(".")
     for i, part in enumerate(names):
         if i and (part == "__init__" or (part == "__call__" and i == len(names) - 1)):
@@ -50,36 +52,47 @@ def _binding(target: Target, side: Definition | None) -> dict | None:
         and names == [source[0].name]
         and target.record
     ):
-        return {"module": ".".join(parts), "file": side.file, "names": names}
+        return {**source_file, "names": names}
     if len(source) != 1 or not isinstance(source[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
         raise ValueError("Expected a function definition")
     if names[-1] != source[0].name:
         _name(source[0].name)
         names[-1] = source[0].name
-    return {"module": ".".join(parts), "file": side.file, "names": names}
+    return {**source_file, "names": names}
+
+
+def _bindings(ctx, target):
+    return {
+        ctx.old: _binding(ctx, ctx.old, target, target.old),
+        ctx.new: _binding(ctx, ctx.new, target, target.new),
+    }
+
+
+def _command_spec(ctx, entry):
+    if not entry or entry.adapter != "cli":
+        return None
+    modules = {}
+    for rev in (ctx.old, ctx.new):
+        if ctx.module(rev, entry.file).packaged:
+            modules[rev] = _source(ctx, rev, entry.file)["module"]
+    return {"file": entry.file, "modules": modules}
 
 
 def _scene_entry(ctx, entry):
     target = Target(entry.id, entry.function, entry.old, entry.new)
     return {
         "id": entry.id,
-        "file": entry.file,
-        "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
+        "command": _command_spec(ctx, entry),
+        "bindings": _bindings(ctx, target),
     }
 
 
-def _resource_binding(item):
-    path = PurePosixPath(item["file"])
-    parts = list(path.with_suffix("").parts)
-    if parts[0] == "src" and len(parts) > 1:
-        parts.pop(0)
-    if parts[-1] == "__init__":
-        parts.pop()
-    if not parts or path.is_absolute() or ".." in parts:
-        raise ValueError("Unknown resource module")
-    for part in [*parts, item["name"]]:
-        _name(part)
-    return {"module": ".".join(parts), "file": item["file"], "names": [item["name"]]}
+def _resource_binding(ctx, item):
+    _name(item["name"])
+    return {
+        rev: {**_source(ctx, rev, item["file"]), "names": [item["name"]]}
+        for rev in (ctx.old, ctx.new)
+    }
 
 
 def _call(value, *, step=False, replay=False) -> int:
@@ -213,7 +226,7 @@ def _render(probe, ctx, *, preflight):
         scene = scenarios.prepare(
             ctx, target, probe, _request, lambda entry: _scene_entry(ctx, entry)
         )
-        scene["classes"] = {key: _resource_binding(item) for key, item in scene["classes"].items()}
+        scene["classes"] = {k: _resource_binding(ctx, v) for k, v in scene["classes"].items()}
         extra.update(scene)
         calls = probe.args
     elif plan.adapter == "sequence":
@@ -254,25 +267,23 @@ def _render(probe, ctx, *, preflight):
             return checked, render(checked, ctx)
         probe = checked
     config = {
-        "bindings": {ctx.old: _binding(target, target.old), ctx.new: _binding(target, target.new)},
+        "bindings": _bindings(ctx, target),
         "calls": calls,
         "receiver": receiver,
         "observe": plan.observe,
         **extra,
         "adapter": plan.adapter,
-        "entry_file": entry.file if entry else None,
+        "command": _command_spec(ctx, entry),
     }
     data = json.dumps(config, ensure_ascii=True, allow_nan=False)
     modules = ["_probe", "_external", "_scene"]
     if plan.adapter in {"http", "cli", "scenario"}:
         modules.append("_public")
-    harness = "\n".join(
-        files("aftermess").joinpath(m + ".py").read_text(encoding="utf-8") for m in modules
-    )
+    code = harness(modules)
     if extra.get("split") is not None:
-        harness = UPGRADE + harness
+        code = UPGRADE + code
     hooks = "_public, _Client, _command" if "_public" in modules else "None, None, None"
     return probe, (
-        harness
+        code
         + f"\nmain({data!r}, _install, _scene, _watch, _plain, _materialize, {hooks}, _resolve_refs)\n"
     )

@@ -14,7 +14,7 @@ def isolated_directory(tmp_path, monkeypatch):
 
 
 def test_local_settings_are_scoped_and_environment_takes_precedence(
-    tmp_path, monkeypatch, capsys, offline, review_context
+    tmp_path, monkeypatch, capsys, offline, simulated_checkout
 ):
     from aftermess.schema import Pair
 
@@ -27,7 +27,6 @@ def test_local_settings_are_scoped_and_environment_takes_precedence(
         "UNRELATED_SETTING=ignored\n",
         encoding="utf-8-sig",
     )
-    monkeypatch.setattr(pipeline.context, "collect", lambda *args: review_context)
     monkeypatch.setattr(
         pipeline.runner,
         "run_pair",
@@ -78,7 +77,7 @@ def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp
         ]
     )
     assert result == 0
-    assert json.loads(capsys.readouterr().out) == {"cards": []}
+    assert json.loads(capsys.readouterr().out) == {"status": "已检查无卡", "cards": []}
     audit.assert_called_once_with(
         tmp_path,
         "a",
@@ -91,7 +90,7 @@ def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp
 
 
 def test_case_directory_id_and_regression_with_cached_fake_model(
-    monkeypatch, capsys, tmp_path, offline, review_context
+    monkeypatch, capsys, tmp_path, offline, simulated_checkout
 ):
     root = tmp_path / "validation" / "cases"
     dirs = []
@@ -102,7 +101,6 @@ def test_case_directory_id_and_regression_with_cached_fake_model(
         (folder / "explanation.md").write_bytes(b"Explanation")
         dirs.append(folder)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(pipeline.context, "collect", lambda *a: review_context)
     from aftermess.schema import Pair
 
     monkeypatch.setattr(
@@ -116,7 +114,10 @@ def test_case_directory_id_and_regression_with_cached_fake_model(
     opts.update(normalize=lambda p, c, **kw: p, compare=lambda *args: None)
     for spec in ("c05", str(dirs[4])):
         assert cli.main(["case", spec], **opts) == 0
-        assert json.loads(capsys.readouterr().out) == {"id": dirs[4].name, "cards": []}
+        row = json.loads(capsys.readouterr().out)
+        assert (row["id"], row["status"], row["cards"]) == (dirs[4].name, "已检查无卡", [])
+        assert row["diagnostics"]["comparable_count"] == 2
+        assert len(row["diagnostics"]["imports"]) == 2
     assert cli.main(["regression", "--case", "c05", "--case", "c13"], **opts) == 0
     assert [r["id"] for r in json.loads(capsys.readouterr().out)["cases"]] == [
         dirs[i].name for i in (4, 12)
