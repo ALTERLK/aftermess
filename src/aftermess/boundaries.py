@@ -257,7 +257,7 @@ def plans(ctx, examples):
     targets = {t.id: t for t in ctx.targets}
     seeds = {}
     for p in examples:
-        if p.adapter != "sequence" and not p.claim_id:
+        if p.adapter == "direct" and not p.claim_id:
             seeds.setdefault(p.target, p)
     for bound in ctx.boundaries:
         target = targets[bound.target]

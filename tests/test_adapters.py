@@ -7,16 +7,21 @@ from aftermess import adapters, context, mutate, runner
 from aftermess.schema import Plan, Probe
 
 
-def test_fixed_harness_handles_literals_mocks_and_stateful_async_calls(box):
+def test_fixed_harness_handles_literals_external_replies_and_stateful_async_calls(box):
     original = """\
 def echo(x):
     print(x)
     return x
 
+class Store:
+    def value(self,name):
+        from urllib.request import urlopen
+        return int(urlopen(name).read())
+
 class Bucket:
-    def __init__(self, store):
-        self.store = store
-        self.total = 0
+    def __init__(self, initial=0):
+        self.store = Store()
+        self.total = initial
 
     async def push(self, name):
         self.total += self.store.value(name)
@@ -29,8 +34,8 @@ class Bucket:
     ctx = context.collect(box.repo, a, b)
     ids = {t.function: t.id for t in ctx.targets}
     literal = "'); raise SystemExit(99) #\n斜杠\\"
-    receiver = {"args": [{"$object": {"value": {"$return": 3}}}]}
-    single = Plan(target=ids["Bucket.push"], adapter="mock", receiver=receiver, args=["one"])
+    stubs = {"urllib.request.urlopen": [{"return": "3", "repeat": 3}]}
+    single = Plan(target=ids["Bucket.push"], stubs=stubs, args=["one"])
     seq = replace(
         single,
         adapter="sequence",
@@ -44,7 +49,7 @@ class Bucket:
         single,
         seq,
         replace(seq, observe="calls"),
-        replace(single, receiver={"attrs": {"store": receiver["args"][0], "total": 7}}),
+        replace(single, receiver={"args": [7]}),
     ]
     paths = []
     for i, plan in enumerate(plans):

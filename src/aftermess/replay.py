@@ -19,15 +19,9 @@ def _literal(node, env):
         return {
             _literal(k, env): _literal(v, env) for k, v in zip(node.keys, node.values, strict=True)
         }
-    if isinstance(node, ast.Lambda):
-        if node.args.args or node.args.posonlyargs or node.args.kwonlyargs:
-            raise ValueError
-        return {"$return": _literal(node.body, env)}
     if isinstance(node, ast.Call):
         name = ast.unparse(node.func)
         args, kwargs = _arguments(node, env)
-        if name in {"types.SimpleNamespace", "SimpleNamespace"} and not args:
-            return {"$object": kwargs}
         if name == "dict" and not args:
             return kwargs
         if (
@@ -54,14 +48,6 @@ def _arguments(call, env):
     kwargs = {k.arg: _literal(k.value, env) for k in call.keywords}
     _validate_json([args, kwargs])
     return args, kwargs
-
-
-def _mock(data):
-    if isinstance(data, list):
-        return any(_mock(v) for v in data)
-    if isinstance(data, dict):
-        return "$object" in data or "$return" in data or any(_mock(v) for v in data.values())
-    return False
 
 
 def _observe(t):
@@ -178,9 +164,8 @@ def _block(tree, file, references, origin, methods, constants=None, prefix=None)
                         ] + [current]
                         plan = Plan(target.id, adapter="sequence", args=calls, receiver=receiver)
                     else:
-                        adapter = "mock" if _mock([receiver, current]) else "direct"
                         plan = Plan(
-                            target.id, adapter=adapter, args=args, kwargs=kwargs, receiver=receiver
+                            target.id, adapter="direct", args=args, kwargs=kwargs, receiver=receiver
                         )
                     yield replace(
                         plan, origin=f"{origin}:{file}:{node.lineno}", observe=_observe(target)
@@ -312,61 +297,58 @@ def legacy(ctx, examples=None):
                     )
 
 
-def _object_weight(value):
-    """Prefer complete inert objects over empty placeholders."""
-    if isinstance(value, list):
-        return sum(map(_object_weight, value))
-    if isinstance(value, dict):
-        return (
-            int("$object" in value)
-            + int("$return" in value)
-            + sum(map(_object_weight, value.values()))
-        )
-    return int(value is not None)
-
-
 def recover(ctx, examples):
-    """When a receiver is dynamic, adapt a sibling's mock to an observed constructor shape.
-
-    Such examples are marked separately and are never described as literal replays.
-    """
-    targets = {t.id: t for t in ctx.targets}
+    """Replay historical receiver shapes with real objects initialized by a scenario."""
+    classes = {r.id: r for r in ctx.resources}
     shapes = defaultdict(set)
-    receivers = defaultdict(list)
     for t in ctx.targets:
         if t.old and t.function.endswith(".__init__"):
-            for s in (*t.call_sites, *t.tests):
-                if s.revision == ctx.old:
-                    node = ast.parse(s.expression, mode="eval").body
-                    shapes[t.old.file, t.function.rpartition(".")[0]].add(
-                        _shape(node.args, {k.arg: None for k in node.keywords})
-                    )
+            owner = t.old.file, t.function.rpartition(".")[0]
+            for site in (*t.call_sites, *t.tests):
+                if site.revision == ctx.old:
+                    node = ast.parse(site.expression, mode="eval").body
+                    if isinstance(node, ast.Call):
+                        shapes[owner].add(_shape(node.args, {k.arg: None for k in node.keywords}))
+    constructors = defaultdict(list)
     for p in examples:
-        t = targets[p.target]
-        if not p.receiver or "attrs" in p.receiver or not t.old or not _mock(p.receiver):
+        if p.adapter != "scenario":
             continue
-        owner = t.old.file, t.function.rpartition(".")[0]
-        if _shape(p.receiver.get("args", []), p.receiver.get("kwargs", {})) in shapes[owner]:
-            receivers[owner].append(p.receiver)
-    for t in ctx.targets:
-        if not t.old or not t.new or t.function.endswith(".__init__"):
-            continue
-        templates = receivers.get((t.old.file, t.function.rpartition(".")[0]))
-        if not templates:
-            continue
-        receiver = max(templates, key=_object_weight)
-        for site in (*t.call_sites, *t.tests):
-            call = ast.parse(site.expression, mode="eval").body
-            try:
-                args, kwargs = _arguments(call, {})
-            except (ValueError, TypeError, KeyError, RecursionError):
+        for i, step in enumerate(p.args):
+            if (
+                not isinstance(step, dict)
+                or step.get("op") != "new"
+                or not isinstance(step.get("class"), str)
+            ):
                 continue
-            yield Plan(
-                t.id,
-                adapter="mock",
-                args=args,
-                kwargs=kwargs,
-                receiver=receiver,
-                origin=f"adapted:{site.file}:{site.line}",
-                observe=_observe(t),
-            )
+            cl = classes.get(step.get("class"))
+            if (
+                not cl
+                or not step.get("save")
+                or not isinstance(step.get("kwargs", {}), dict)
+                or not isinstance(step.get("args", []), list)
+            ):
+                continue
+            owner = cl.file, cl.name
+            if _shape(step.get("args", []), step.get("kwargs", {})) in shapes[owner]:
+                constructors[owner].append((p, i))
+    for target in ctx.targets:
+        if not target.old or not target.new or target.function.endswith(".__init__"):
+            continue
+        owner = target.old.file, target.function.rpartition(".")[0]
+        for p, i in constructors[owner][:3]:
+            for site in (*target.call_sites, *target.tests):
+                call = ast.parse(site.expression, mode="eval").body
+                try:
+                    args, kwargs = _arguments(call, {})
+                except (ValueError, TypeError, KeyError, RecursionError):
+                    continue
+                action = {"op": "call", "on": p.args[i]["save"], "args": args, "kwargs": kwargs}
+                yield Plan(
+                    target.id,
+                    adapter="scenario",
+                    args=[*p.args[: i + 1], action],
+                    env=p.env,
+                    stubs=p.stubs,
+                    origin=f"adapted:{site.file}:{site.line}",
+                    observe=_observe(target),
+                )

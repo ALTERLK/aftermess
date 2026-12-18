@@ -104,3 +104,35 @@ def test_a_sequence_alone_does_not_establish_stream_semantics():
     log = pipeline.Diagnostics()
     assert not pipeline.review([probe], [data], {"t": "m.py:Stream.feed"}, [], (), diagnostics=log)
     assert log.normalization[0]["reasons"] == ["流式分块边界"]
+
+
+def test_real_http_and_command_failures_are_not_successful_returns():
+    from aftermess.compare import passes
+
+    check = Check("no_error")
+    pair = result("api", '{"status":200}', '{"status":503}')
+    old, new = pair.old[0], pair.new[0]
+    assert passes(check, old, old, "http")
+    assert not passes(check, new, old, "http")
+    assert passes(check, new, old, "direct")
+    cmd = {**new, "stdout": '[{"exit_code":2,"stderr":"refused"}]'}
+    assert not passes(check, cmd, old, "scenario")
+    item = Probe(Plan("t", adapter="http"), [{"path": "/sample"}], {})
+    (one,) = pipeline.review([item], [pair], {"t": "app.py:route"}, [], ())
+    assert one.finding.priority > 0 and one.finding.kind == "side_effect"
+
+
+def test_method_observation_requires_a_call_and_can_verify_unchanged_values():
+    claim = Claim("k", "Forward the delay.", "fix", "x", "delay", "forwarded")
+    plan = Plan(
+        "x",
+        adapter="http",
+        claim_id="k",
+        watch={"class": "Scheduler", "method": "start", "parameters": ["delay"]},
+        check=Check("equals", [{"delay": 1}]),
+    )
+    item = Probe(plan, [{"json": {"delay": 1}}], {})
+    missing = result("unreached", "[]", "[]")
+    seen = result("observed", '[{"delay":5}]', '[{"delay":5}]')
+    cards = pipeline.review([item, item], [missing, seen], {"x": "api.py:save"}, [claim], ())
+    assert [c.finding.evidence.name for c in cards] == ["observed"]

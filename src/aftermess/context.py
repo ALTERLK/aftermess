@@ -7,7 +7,7 @@ from dataclasses import replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 
-from . import boundaries, entrypoints, replay
+from . import boundaries, entrypoints, replay, resources
 from ._git import git, repository, resolve_commit
 from .schema import CallSite, Context, Definition, Target
 
@@ -336,4 +336,9 @@ def collect(repo: Path, old: str, new: str) -> Context:
         tuple(bounds),
         tuple(replays),
         tuple(entrypoints.collect(left, right, previous, current, targets + records)),
+        *resources.catalog(
+            {k: v for k, v in previous.items() if not _is_test(k)},
+            {k: v for k, v in current.items() if not _is_test(k)},
+        ),
+        actions=resources.actions({k: v for k, v in current.items() if not _is_test(k)}),
     )

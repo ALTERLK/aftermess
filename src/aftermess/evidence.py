@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 
-from .compare import lost_text, passes
+from .compare import _failed_entry, lost_text, passes
 from .normalize import value
 from .runner import outcome
 from .schema import Claim, Finding, Pair, Probe
@@ -31,7 +31,8 @@ def _control(item):
     if not item.claim or item.claim.kind != "fix" or not check:
         return False
     old, new = item.pair.old[0], item.pair.new[0]
-    return not passes(check, old, old) and passes(check, new, old)
+    adapter = item.probe.plan.adapter
+    return not passes(check, old, old, adapter) and passes(check, new, old, adapter)
 
 
 def _document_changed(probe):
@@ -72,7 +73,8 @@ def _fix(item, examples):
     q, pair = item.probe, item.pair
     old, new = pair.old[0], pair.new[0]
     check = q.plan.check
-    if check and passes(check, new, old):
+    adapter = q.plan.adapter
+    if check and passes(check, new, old, adapter):
         return 0, "原本就满足检查，无法确认存在待修复的问题"
     if _invalid_call(old) or _invalid_call(new):
         return 0, "调用参数不匹配或模拟对象缺少属性"
@@ -82,13 +84,24 @@ def _fix(item, examples):
         return 0, "同一检查没有通过的相邻变体"
     if examples and not old["exception"] and not new["exception"]:
         return 5, "同一承诺和检查在另一输入上已修复 · " + examples[0].pair.name
-    if check and passes(check, old, old) and not q.mutation:
+    if q.plan.watch and not value(new["stdout"]) and not value(old["stdout"]):
+        return 0, "未观察到指定方法被调用"
+    if check and passes(check, old, old, adapter) and not q.mutation:
         if check.op in ("contains", "not_contains") and not _grounded(item):
             return 0, "检查文本缺少与承诺输入对应的证据"
         return 4, "旧版通过检查，新版未通过"
-    if q.plan.adapter != "direct" or q.plan.observe in {"calls", "exception"}:
+    if q.plan.watch and check and not q.mutation and not new["exception"] and value(new["stdout"]):
+        return 4, "实际调用所传的参数不符合承诺检查"
+    if adapter in {"http", "cli", "scenario"} and _failed_entry(value(new["stdout"]), adapter):
+        return 4, "公共入口返回失败状态且未通过检查"
+    if adapter not in {"direct", "public", "scenario", "sequence"} or q.plan.observe in {
+        "calls",
+        "exception",
+    }:
         return 0, "依赖模拟状态，缺少能验证该检查的对照"
     if old["exception"] or new["exception"]:
+        if adapter not in {"direct", "public"}:
+            return 0, "多步调用中断，无法确认检查描述的内容"
         if check and check.op == "no_error" and old["exception"] == new["exception"]:
             return 3, "直接调用仍抛出同类异常"
         return 0, "调用异常，无法确认检查描述的内容"
@@ -101,6 +114,8 @@ def _fix(item, examples):
     ):
         return 3, "说明直接写明了检查的内容"
     if q.plan.observe == "return" and outcome(old) == outcome(new) and not q.mutation:
+        if adapter in {"scenario", "sequence"}:
+            return 0, "缺少验证多步预期的对照"
         return 2, "直接调用的返回值未变化且不符合检查"
     return 0, "未证实检查与说明中的行为对应"
 
@@ -181,6 +196,8 @@ def _side(item, examined, losses):
     if plan.adapter == "mock":
         return 0, "只有模拟对象的输出变化，缺少实际调用的佐证", ""
     before, after = (value(r["stdout"]) for r in (old, new))
+    if _failed_entry(after, plan.adapter) and not _failed_entry(before, plan.adapter):
+        return 5, "公共入口在相同输入下返回新的失败状态", "entry failure"
     shape = f"{type(before).__name__} → {type(after).__name__}"
     if before and not after and type(before) is not type(after):
         return 4, "返回数据丢失且类型改变", shape

@@ -112,6 +112,29 @@ def environment_error(run: Observation) -> str:
     """Group setup failures without suppressing arbitrary value or type errors."""
     kind = run["exception"] or ""
     message = run["message"] or ""
+    if kind:
+        return _failure_reason(kind, message)
+    # Public clients keep unhandled failures alongside the response or command output.
+    if '"exception"' in run["stdout"] and '"message"' in run["stdout"]:
+        data = value(run["stdout"])
+        for reply in data if isinstance(data, list) else (data,):
+            if not isinstance(reply, dict) or not (
+                isinstance(reply.get("exception"), str) and isinstance(reply.get("message"), str)
+            ):
+                continue
+            command = reply.get("exit_code") and {"stderr", "stdout"} <= reply.keys()
+            http = type(reply.get("status")) is int and reply["status"] >= 500
+            if command or http:
+                if reason := _failure_reason(reply["exception"], reply["message"]):
+                    return reason
+    return ""
+
+
+def _failure_reason(kind: str, message: str) -> str:
+    if kind == "RuntimeError" and message == "Offline response queue exhausted":
+        return "外部响应配置不足"
+    if kind == "StateSetupError":
+        return "升级初始状态创建失败"
     if kind in {"FileNotFoundError", "NotADirectoryError", "IsADirectoryError"}:
         return "文件不可用"
     if kind in {"ModuleNotFoundError", "ImportError"}:
