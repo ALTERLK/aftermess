@@ -1,6 +1,7 @@
 """Run trusted scripts against two isolated revisions. A worktree is not a sandbox."""
 
 import json
+import math
 import os
 import shutil
 import signal
@@ -8,10 +9,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic
 
 from ._git import git, repository, resolve_commit
 from .environment import placeholders, system_env
@@ -19,6 +24,23 @@ from .schema import Context, Observation, Pair
 
 TIMEOUT = 10
 UPGRADE = "# two-phase state transfer\n"
+_registration = Lock()
+
+
+@dataclass(frozen=True)
+class ImportLimits:
+    timeout: float = 60
+    budget: float = 180
+    workers: int = 4
+
+    def __post_init__(self):
+        if not all(math.isfinite(s) and s > 0 for s in (self.timeout, self.budget)):
+            raise ValueError("导入时限和预检总预算必须是有限的正数")
+        if not isinstance(self.workers, int) or not 1 <= self.workers <= 32:
+            raise ValueError("预检并行数须在 1 至 32 之间")
+
+
+DEFAULT_IMPORT_LIMITS = ImportLimits()
 
 # Preserve the actual exception class even for multiline messages and chained errors.
 LAUNCHER = """
@@ -141,6 +163,7 @@ def run_once(
     *,
     state: Path | None = None,
     phase: str = "single",
+    timeout: float | None = None,
 ) -> Observation:
     env = _child_env()
     for name, value in (defaults if defaults is not None else placeholders(tree)).items():
@@ -194,7 +217,7 @@ def run_once(
             ) as proc,
         ):
             try:
-                proc.wait(timeout=TIMEOUT)
+                proc.wait(timeout=TIMEOUT if timeout is None else timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 stop_process(proc)
@@ -262,11 +285,18 @@ def _remove_worktree(repo, tree):
     raise error
 
 
+def _register(repo, tree, sha):
+    # Concurrent checkouts have the same basename. Let Git assign each a
+    # distinct administration directory before another registration starts.
+    with _registration:
+        git(repo, "worktree", "add", "--detach", str(tree), sha)
+
+
 def _clean(repo, tree, sha):
     state = git(tree, "status", "--porcelain=v2", "--branch", "--ignored", "--untracked-files=all")
     if state.splitlines() != [f"# branch.oid {sha}".encode(), b"# branch.head (detached)"]:
         _remove_worktree(repo, tree)
-        git(repo, "worktree", "add", "--detach", str(tree), sha)
+        _register(repo, tree, sha)
 
 
 def repeat(
@@ -378,18 +408,26 @@ def harness(modules: Iterable[str]) -> str:
 
 
 @contextmanager
-def _checkouts(repo, revisions, worktrees_dir):
+def _checkout(repo, sha, worktrees_dir, prefix):
     if worktrees_dir is not None:
         worktrees_dir = Path(worktrees_dir).resolve()
         worktrees_dir.mkdir(parents=True, exist_ok=True)
+    with _run_directory(worktrees_dir, prefix=prefix) as folder:
+        tree = folder / repo.name
+        _register(repo, tree, sha)
+        try:
+            yield tree
+        finally:
+            _remove_worktree(repo, tree)
+
+
+@contextmanager
+def _checkouts(repo, revisions, worktrees_dir):
     with ExitStack() as stack:
-        trees = []
-        for side, sha in zip(("old", "new"), revisions, strict=True):
-            folder = stack.enter_context(_run_directory(worktrees_dir, prefix=side + "-"))
-            tree = folder / repo.name
-            trees.append(tree)
-            git(repo, "worktree", "add", "--detach", str(tree), sha)
-            stack.callback(_remove_worktree, repo, tree)
+        trees = [
+            stack.enter_context(_checkout(repo, sha, worktrees_dir, side + "-"))
+            for side, sha in zip(("old", "new"), revisions, strict=True)
+        ]
         yield trees, [placeholders(tree) for tree in trees]
 
 
@@ -408,34 +446,89 @@ def _import_result(side, file, name, run):
     return row
 
 
+def _import_group(repo, executable, parent, code, start, limits, group):
+    """Give each concurrent worker a private checkout. Reuse it only while clean."""
+    sha, jobs = group
+    deadline = start + limits.budget
+    results = {}
+    with ExitStack() as stack:
+        tree = None
+        for name, file in jobs:
+            if monotonic() < deadline:
+                if tree is None:
+                    tree = stack.enter_context(_checkout(repo, sha, parent, "import-"))
+                    env = placeholders(tree)
+                else:
+                    _clean(repo, tree, sha)
+                script = tree.parent / "import_check.py"
+                script.write_bytes(
+                    (code + f"\n_check_import({name!r}, {file!r}, _offline)\n").encode()
+                )
+            began = monotonic()
+            remaining = deadline - began
+            if remaining <= 0:
+                result = {"timeout": True}
+            else:
+                result = run_once(
+                    script, tree, executable, repo, sha, env, timeout=min(limits.timeout, remaining)
+                )
+            ended = monotonic()
+            # Successful rows are reusable, deterministic evidence. Only timeouts
+            # need timing metadata to distinguish a slow import from a queued one.
+            timing = {}
+            if result["timeout"] or ended > deadline:
+                result["timeout"] = True
+                timing.update(
+                    elapsed_seconds=round(ended - began, 3),
+                    timeout_kind="budget" if remaining <= limits.timeout else "module",
+                    preflight_seconds=round(ended - start, 3),
+                )
+            results[sha, name] = result, timing
+    return results
+
+
 def preflight(
     repo: Path,
     ctx: Context,
     *,
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
+    limits: ImportLimits = DEFAULT_IMPORT_LIMITS,
 ) -> list[dict]:
     """Import each target and linked entry once per existing revision in a fresh process."""
+    start = monotonic()
     targets = {d.file for t in ctx.targets for d in (t.old, t.new) if d}
     targets.update(e.file for e in ctx.entries)
     repo = repository(repo)
     executable = select_python(repo, python)
     python_info(executable)
-    revisions = (ctx.old, ctx.new)
     code = harness(("_probe", "_external"))
+    requests = []
+    jobs = {}
+    for side, sha in (("old", ctx.old), ("new", ctx.new)):
+        for file in sorted(targets & ctx.modules[sha].keys()):
+            name = ctx.module(sha, file).name
+            requests.append((side, sha, name, file))
+            jobs.setdefault(sha, {}).setdefault(name, file)
+    if not requests:
+        return []
+    size = math.ceil(sum(map(len, jobs.values())) / limits.workers)
+    groups = []
+    for sha, modules in jobs.items():
+        items = list(modules.items())
+        groups.extend((sha, items[i : i + size]) for i in range(0, len(items), size))
+    results = {}
+    with ThreadPoolExecutor(max_workers=limits.workers) as pool:
+        work = [
+            pool.submit(_import_group, repo, executable, worktrees_dir, code, start, limits, group)
+            for group in groups
+        ]
+        for worker in work:
+            results.update(worker.result())
     rows = []
-    with _checkouts(repo, revisions, worktrees_dir) as (trees, envs):
-        for side, sha, tree, env in zip(("old", "new"), revisions, trees, envs, strict=True):
-            script = tree.parent / "import_check.py"
-            # A file introduced or removed in this change only exists on one side.
-            for file in sorted(targets & ctx.modules[sha].keys()):
-                name = ctx.module(sha, file).name
-                _clean(repo, tree, sha)
-                script.write_bytes(
-                    (code + f"\n_check_import({name!r}, {file!r}, _offline)\n").encode()
-                )
-                run = run_once(script, tree, executable, repo, sha, env)
-                rows.append(_import_result(side, file, name, run))
+    for side, sha, name, file in requests:
+        run, timing = results[sha, name]
+        rows.append({**_import_result(side, file, name, run), **timing})
     return rows
 
 

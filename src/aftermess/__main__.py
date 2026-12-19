@@ -9,12 +9,30 @@ from pathlib import Path
 
 import yaml
 
-from . import cards, model, pipeline, regression
+from . import cards, model, pipeline, regression, runner
 
 
 def main(argv: list[str] | None = None, **options) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--python", help="Interpreter for both revisions")
+    common.add_argument(
+        "--import-timeout",
+        type=float,
+        default=runner.ImportLimits.timeout,
+        help="Seconds per module import (default: 60)",
+    )
+    common.add_argument(
+        "--preflight-budget",
+        type=float,
+        default=runner.ImportLimits.budget,
+        help="Shared import budget per case in seconds (default: 180)",
+    )
+    common.add_argument(
+        "--preflight-workers",
+        type=int,
+        default=runner.ImportLimits.workers,
+        help="Concurrent private import checkouts (default: 4)",
+    )
     common.add_argument("--cache-dir", type=Path, default=model.DEFAULT_CACHE_DIR)
     common.add_argument(
         "--include-side-effects",
@@ -61,6 +79,11 @@ def main(argv: list[str] | None = None, **options) -> int:
     if args.plan_only:
         options["plan_only"] = True
     try:
+        limits = runner.ImportLimits(
+            args.import_timeout, args.preflight_budget, args.preflight_workers
+        )
+        if limits != runner.DEFAULT_IMPORT_LIMITS:
+            options.setdefault("import_limits", limits)
         offline = args.action == "regression" and args.from_plan is not None
         with nullcontext() if offline else model.local_settings(Path(".env")):
             result = _run(args, cases, options)
