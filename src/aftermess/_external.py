@@ -41,12 +41,12 @@ def _reject_external(event, args, *, version=None):
         raise PermissionError("Blocked by local offline run: " + event)
 
 
-def _offline(stack):
+def _offline(stack, local=None):
     """Pin read-only version queries to the host binary, even on Windows."""
     binary = os.environ.pop("AFTERMESS_GIT", "")
     log = os.environ.pop("AFTERMESS_VERSION_LOG", "")
     if not binary or not log:
-        sys.addaudithook(_reject_external)
+        sys.addaudithook(partial(_reject_external, version=local))
         return
 
     # Never search the checkout, inherit a caller's loader options, or run a shell.
@@ -75,6 +75,8 @@ def _offline(stack):
             super().__init__([binary, args[1]], **kwargs)
 
     def permitted(executable, argv, cwd, environ):
+        if local is not None and local(executable, argv, cwd, environ):
+            return True
         if executable != binary or cwd != folder or environ is not env:
             return False
         for flag in options:

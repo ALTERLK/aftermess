@@ -57,6 +57,13 @@ def main(argv: list[str] | None = None, **options) -> int:
         "--reproduce", action="store_true", help="Call both examples directly in both revisions"
     )
     audit = commands.add_parser("audit", parents=[common], help="Review two commits")
+    audit.add_argument(
+        "--engine",
+        choices=("probes", "tests"),
+        default="probes",
+        help="Use the existing probes or exercise claimed fixes with generated tests",
+    )
+    audit.add_argument("--problem-statement", help="Optional task context for the tests engine")
     audit.add_argument("repo", type=Path)
     audit.add_argument("old")
     audit.add_argument("new")
@@ -118,6 +125,21 @@ def main(argv: list[str] | None = None, **options) -> int:
 
 def _run(args, cases: Path, options: dict) -> dict:
     if args.action == "audit":
+        if args.engine == "tests":
+            from .verification import engine
+
+            if args.include_plan or args.include_side_effects or args.plan_only:
+                raise ValueError("The tests engine accepts only fresh repair checks")
+            return engine.audit(
+                args.repo,
+                args.old,
+                args.new,
+                args.explanation,
+                problem=args.problem_statement,
+                **options,
+            )
+        if args.problem_statement is not None:
+            raise ValueError("--problem-statement requires --engine tests")
         log = pipeline.Diagnostics()
         selected = pipeline.audit(
             args.repo, args.old, args.new, args.explanation, diagnostics=log, **options

@@ -1,0 +1,130 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from aftermess import __main__ as cli
+from aftermess.verification import engine
+
+QUOTE = "Accept surrounding whitespace on numeric fields."
+SOURCE = "def valid(text):\n    return text.isdecimal()\n"
+FIX = 'def valid(text):\n    return text.strip(" ").isdecimal()\n'
+CENTRE = {"file": "sample.py", "scenario": "padding", "expected": "accepted"}
+EDGE = {**CENTRE, "scenario": "tab padding"}
+PLAN = {"claims": [{"quote": QUOTE, "core": CENTRE, "gaps": [EDGE]}]}
+
+
+def example(value):
+    return {
+        "source": (
+            "from sample import valid\n"
+            "def test_field():\n"
+            f"    # {QUOTE}\n"
+            f"    assert valid({value!r})\n"
+        )
+    }
+
+
+def yes(ident):
+    return {
+        "reviews": [
+            {"id": ident, "checks_claim": True, "within_scope": True, "direct_assertion": True}
+        ]
+    }
+
+
+def setup_repo(box):
+    return box.commit(SOURCE, "Check digits"), box.commit(FIX, "Handle surrounding spaces")
+
+
+def test_adjacent_failure_from_command_through_cache(box, offline, capsys):
+    a, b = setup_repo(box)
+    opts = offline(
+        PLAN,
+        {"source": "def test_broken(: pass"},
+        example(" 12 "),
+        example("\t12\t"),
+        yes("p002"),
+    )
+    cmd = [
+        "audit",
+        "--engine",
+        "tests",
+        "--problem-statement",
+        "Optional context",
+        str(box.repo),
+        a,
+        b,
+        QUOTE,
+    ]
+    worktrees = box.worktrees()
+    assert cli.main(cmd, **opts) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "有卡", data["diagnostics"]
+    assert data["engine"] == "tests"
+    assert data["usage"]["calls"] == 5
+    assert data["diagnostics"]["repair_counts"] == {"1": 1, "0": 1}
+    assert data["diagnostics"]["coverage"]["fraction"] == 1
+    (card,) = data["cards"]
+    assert card["quote"] == QUOTE
+    assert card["control"] == "p001"
+    assert card["new"]["exception"] == card["old"]["exception"] == "AssertionError"
+    assert card["reproduce"]["old"]["revision"] == a
+    assert card["reproduce"]["new"]["command"].endswith("test_aftermess_p002.py::test_field'")
+    assert card["input"]["source"] == example("\t12\t")["source"]
+    log = data["diagnostics"]["tests"]
+    assert len(log[-1]["repeats"]) == 2
+    assert log[0]["new"]["status"] == "passed"
+    assert log[0]["old"]["status"] == "failed"
+    calls = opts["provider"].call_args_list
+    prompt = json.loads(calls[0].args[-1]["messages"][-1]["content"])
+    assert prompt["problem"] == "Optional context"
+    assert prompt["changes"]["new"]["sample.py"]["definitions"] == [FIX]
+    assert "feedback" in json.loads(calls[2].args[-1]["messages"][-1]["content"])
+    assert cli.main(cmd, **opts) == 0
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["status"] == "有卡"
+    assert replay["usage"]["calls"] == 0
+    assert replay["usage"]["cache_hits"] == 5
+    assert box.worktrees() == worktrees
+    assert box.git("status", "--porcelain") == b""
+
+
+def test_equal_core_failure_needs_direct_assertion(box, offline):
+    a, b = setup_repo(box)
+    plan = {"claims": [{"quote": QUOTE, "core": EDGE}]}
+    result = engine.audit(box.repo, a, b, QUOTE, **offline(plan, example("\t2"), yes("p001")))
+    (card,) = result["cards"]
+    assert card["kind"] == "not_fixed"
+    assert result["diagnostics"]["tests"][0]["needs_direct_check"]
+
+
+def test_empty_scope_and_unusable_environment_do_not_produce_cards(box, offline):
+    a, b = setup_repo(box)
+    result = engine.audit(box.repo, a, b, QUOTE, **offline({"claims": []}))
+    assert result["status"] == "超出范围"
+    assert result["cards"] == []
+    result = engine.audit(box.repo, a, b, QUOTE, python=Path("nothing/here"), **offline())
+    assert result["status"] == "无法评估"
+    assert result["usage"]["calls"] == 0
+
+
+def test_four_misses_stop_repairing(box, offline):
+    a, b = setup_repo(box)
+    invalid = {"source": "def test_field():\n    assert False"}
+    result = engine.audit(
+        box.repo,
+        a,
+        b,
+        QUOTE,
+        **offline({"claims": [{"quote": QUOTE, "core": EDGE}]}, *[invalid] * 4),
+    )
+    assert result["status"] == "未覆盖"
+    assert result["diagnostics"]["repair_counts"] == {"3": 1}
+    assert len(result["diagnostics"]["tests"][0]["attempts"]) == 4
+
+
+@pytest.mark.parametrize("other", ["--include-side-effects", "--plan-only"])
+def test_incompatible_modes_are_explicit(other, capsys):
+    assert cli.main(["audit", ".", "a", "b", "msg", "--engine", "tests", other]) == 1
+    assert "tests engine" in capsys.readouterr().err

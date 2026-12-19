@@ -133,16 +133,19 @@ def _post(endpoint: str, key: str, body: dict, *, deadline: float | None = None)
         connection.close()
 
 
-def _send(endpoint: str, key: str, body: dict, *, deadline: float | None = None) -> dict:
+def _send(
+    endpoint: str, key: str, body: dict, *, deadline: float | None = None, transport=None
+) -> dict:
     """Retry only a broken connection, up to three times. Custom providers handle their own budget."""
+    post = transport or _post
     for delay in (4, 8, 16):
         try:
-            return _post(endpoint, key, body, deadline=deadline)
+            return post(endpoint, key, body, deadline=deadline)
         except (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError):
             if deadline is not None and budget.remaining(deadline) <= delay:
                 raise budget.Exhausted from None
             time.sleep(delay)
-    return _post(endpoint, key, body, deadline=deadline)
+    return post(endpoint, key, body, deadline=deadline)
 
 
 def _store(path: Path, result: dict) -> None:
@@ -163,6 +166,7 @@ def request_json(
     *,
     provider: Provider | None = None,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    max_tokens: int | None = None,
 ) -> dict:
     """Return a JSON object. An injected provider accepts endpoint, key and request body.
 
@@ -190,6 +194,8 @@ def request_json(
         ],
         "response_format": {"type": "json_object"},
     }
+    if max_tokens is not None:
+        body["max_tokens"] = max_tokens
     digest = hashlib.sha256(_encode({"endpoint": endpoint, "body": body}).encode()).hexdigest()
     path = cache_dir / f"{digest}.json"
     try:

@@ -68,15 +68,22 @@ def _priority(finding: Finding) -> tuple:
     )
 
 
+def failure_key(target: str, trials, adapter: str) -> tuple | None:
+    """Share a group only for stable failures of a single target."""
+    signatures = {failure_signature(run, adapter) for run in trials}
+    if target and len(signatures) == 1 and None not in signatures:
+        return ("failure", target, signatures.pop())
+    return None
+
+
 def _group(findings: list[Finding], names: dict[str, str]) -> list[list[Finding]]:
     """Group repeatable failures before applying the card limit."""
     groups: dict[tuple, list[Finding]] = {}
     for f in sorted(findings, key=_priority):
         target = f.probe.plan.target
         function = names.get(target, "")
-        signatures = {failure_signature(r, f.probe.plan.adapter) for r in f.evidence.new}
-        if (function or target) and len(signatures) == 1 and None not in signatures:
-            key = ("failure", function or target, signatures.pop())
+        key = failure_key(function or target, f.evidence.new, f.probe.plan.adapter)
+        if key:
             groups.setdefault(key, []).append(f)
         else:
             groups.setdefault(_cause(f, function), [f])
