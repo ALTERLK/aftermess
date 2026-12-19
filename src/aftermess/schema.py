@@ -1,5 +1,6 @@
 """Data exchanged by the static scanner, planner and two-revision runner."""
 
+import logging
 import math
 import re
 from collections.abc import Collection, Sequence
@@ -328,8 +329,24 @@ def _parse_check(raw: object) -> Check:
     return Check(op, deepcopy(row.get("value")))
 
 
-def _parse_mutation(raw: object) -> Mutation:
-    row = _object(raw, {"path", "op"})
+def _parse_mutation(raw: object, issues: list[dict] | None, target: str | None) -> Mutation:
+    if not isinstance(raw, dict):
+        raise ValueError("Expected a mutation object")
+    row = {k: raw[k] for k in ("path", "op") if k in raw}
+    extra = sorted(raw.keys() - row.keys())
+    if extra:
+        detail = "Ignored extra mutation fields"
+        logging.getLogger(__name__).warning("%s: %s", detail, extra)
+        if issues is not None:
+            issues.append(
+                dict(
+                    stage="mutation",
+                    target=target,
+                    path=row.get("path"),
+                    fields=extra,
+                    error=detail,
+                )
+            )
     path = _text(row.get("path"), "mutation path")
     op = _choice(
         row.get("op"),
@@ -375,7 +392,11 @@ def plan_rows(data: dict, issues: list[dict] | None) -> list:
 
 
 def parse_plans(
-    data: dict, *, claims: Sequence[Claim] | None = None, targets: Collection[str] | None = None
+    data: dict,
+    *,
+    claims: Sequence[Claim] | None = None,
+    targets: Collection[str] | None = None,
+    issues: list[dict] | None = None,
 ) -> list[Plan]:
     """Parse data-only plans. An ordinary input references its target directly."""
     _object(data, {"plans"})
@@ -453,7 +474,7 @@ def parse_plans(
                 adapter=adapter,
                 args=deepcopy(args),
                 kwargs=deepcopy(kwargs),
-                mutations=tuple(_parse_mutation(m) for m in mutations),
+                mutations=tuple(_parse_mutation(m, issues, target) for m in mutations),
                 observe=observe,
                 check=check,
                 receiver=deepcopy(receiver),

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from aftermess import adapters, context, entrypoints, generate, runner
+from aftermess import adapters, context, entrypoints, generate, runner, signatures
 from aftermess.schema import Plan, Probe, parse_plans
 
 
@@ -51,6 +51,43 @@ if __name__=="__main__":
     ((old, new),) = execute(box, ctx, [plan])
     assert old == {"stdout": "hello " + arg + "\n", "stderr": "status\n", "exit_code": 2}
     assert new == {"stdout": "hi " + arg + "\n", "stderr": "status\n", "exit_code": 0}
+
+
+def test_route_options_to_same_module_only_for_a_parameterless_method(box):
+    code = """\
+import sys
+class Banner:
+    def show(self):
+        print(sys.argv[1], 'sun')
+if __name__ == '__main__':
+    Banner().show()
+"""
+    old = box.commit(code, "Morning")
+    new = box.commit(code.replace("sun", "moon"), "Evening")
+    ctx = context.collect(box.repo, old, new)
+    (target,) = ctx.targets
+    plan = Plan(target.id, args=["--color", "blue"])
+    issues = []
+    command = entrypoints.route(ctx, plan, issues)
+    assert command.adapter == "cli" and command.entry == issues[0]["entry"]
+    probe = Probe(plan, plan.args, {})
+    checked, _ = adapters.prepare(probe, ctx)
+    assert checked.plan == command
+    empty = replace(plan, receiver={"args": [], "kwargs": {}})
+    assert entrypoints.route(ctx, empty, []) == command
+    explicit = replace(plan, receiver={"args": ["state"]})
+    assert entrypoints.route(ctx, explicit, []) == explicit
+    ((first, second),) = execute(box, ctx, [command])
+    assert first["stdout"] == "--color sun\n" and second["stdout"] == "--color moon\n"
+    unrelated = replace(ctx.entries[0], file="other.py")
+    for entries in ((), (unrelated,)):
+        with pytest.raises(signatures.Rejected):
+            adapters.prepare(probe, replace(ctx, entries=entries))
+    one_arg = replace(target.new, source="def show(self, value): return value")
+    changed = replace(ctx, targets=(replace(target, new=one_arg, old=one_arg),))
+    assert entrypoints.route(changed, plan, []) == plan
+    plain = replace(plan, args=["blue"])
+    assert entrypoints.route(ctx, plain, []) == plain
 
 
 def test_route_wraps_a_value_in_the_callers_public_request(box):

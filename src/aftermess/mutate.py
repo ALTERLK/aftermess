@@ -1,6 +1,7 @@
 """Expand a plan into the seed and independent, deterministic input variants."""
 
 import json
+import logging
 import re
 from copy import deepcopy
 from dataclasses import replace
@@ -80,6 +81,10 @@ def _change(value: object, op: str) -> object:
     )
 
 
+class _MissingSlot(ValueError):
+    """A syntactically valid path has no corresponding value in this input."""
+
+
 def _apply(inputs: dict, mutation: Mutation, *, sequence: bool) -> None:
     parent = inputs
     try:
@@ -94,7 +99,7 @@ def _apply(inputs: dict, mutation: Mutation, *, sequence: bool) -> None:
                 raise TypeError
         parent[last] = _change(parent[last], mutation.op)
     except (IndexError, KeyError, TypeError) as exc:
-        raise ValueError(f"Invalid mutation path: {mutation.path}") from exc
+        raise _MissingSlot(f"Missing mutation path: {mutation.path}") from exc
     if sequence:
         for i, step in enumerate(inputs["args"]):
             if i == prefix[1]:
@@ -181,18 +186,38 @@ def containers(plan: Plan):
                 yield replace(plan, **{field: varied}, origin="container:" + plan.origin)
 
 
-def expand(plan: Plan) -> list[Probe]:
+def expand(plan: Plan, *, issues: list[dict] | None = None) -> list[Probe]:
     """Return the seed first. Skip duplicates and no-ops without combining changes."""
     probes = []
     seen = set()
+    missing = set()
     for mutation in (None, *plan.mutations):
         inputs = {"args": [deepcopy(a) for a in plan.args], "kwargs": deepcopy(plan.kwargs)}
         if mutation is not None:
-            _apply(inputs, mutation, sequence=plan.adapter == "sequence")
+            try:
+                _apply(inputs, mutation, sequence=plan.adapter == "sequence")
+            except _MissingSlot as exc:
+                missing.add(mutation)
+                logging.getLogger(__name__).warning("%s", exc)
+                if issues is not None:
+                    issues.append(
+                        dict(
+                            stage="mutation",
+                            error=str(exc),
+                            target=plan.target,
+                            claim_id=plan.claim_id,
+                            path=mutation.path,
+                            op=mutation.op,
+                        )
+                    )
+                continue
         key = json.dumps(inputs, sort_keys=True, allow_nan=False)
         if key not in seen:
             seen.add(key)
             probes.append(Probe(plan=plan, mutation=mutation, **inputs))
+    if missing:
+        plan = replace(plan, mutations=tuple(m for m in plan.mutations if m not in missing))
+        return [replace(p, plan=plan) for p in probes]
     return probes
 
 
