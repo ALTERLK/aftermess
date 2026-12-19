@@ -112,6 +112,7 @@ def test_mixed_plan_is_restricted_through_generation_replay_and_scoring(
     opts = offline(
         {"claims": [asdict(c) for c in (FIX, OTHER, ADDED)]},
         {"plans": [SEED, COUNTER, {"target": "t1", "args": ["unrelated"]}]},
+        {"bindings": []},
     )
 
     def run(repo, old, new, scripts, **kwargs):
@@ -123,8 +124,8 @@ def test_mixed_plan_is_restricted_through_generation_replay_and_scoring(
     assert report["scope"] == "fixes" and report["claims"] == [asdict(FIX)]
     assert [row["claim_id"] for row in report["plans"]] == ["k", "k"]
     assert [c["claim"]["id"] for c in report["excluded_claims"]] == ["a"]
-    assert opts["provider"].call_count == 2
-    messages = opts["provider"].call_args.args[2]["messages"]
+    assert opts["provider"].call_count == 3
+    messages = opts["provider"].call_args_list[1].args[2]["messages"]
     assert messages[0]["content"] == model.prompt("generate_fixes")
     payload = json.loads(messages[1]["content"])
     assert [t["id"] for t in payload["functions"]] == ["t1"]

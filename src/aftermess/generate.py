@@ -8,7 +8,17 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import boundaries, branches, entrypoints, model, mutate, replay, resources, scenarios
+from . import (
+    boundaries,
+    branches,
+    entrypoints,
+    fix_inputs,
+    model,
+    mutate,
+    replay,
+    resources,
+    scenarios,
+)
 from .schema import Check, Claim, Context, Plan, Probe, Target, parse_plans, plan_rows
 
 # Bound response size when a single commit touches many definitions.
@@ -133,19 +143,22 @@ def plan(
             )
         )
     plans = [replace(p, target=ctx.aliases.get(p.target, p.target)) for p in plans]
-    # A literal replay takes precedence over a synthesized ordinary input.
-    local = []
-    if include_side_effects:
-        local.extend([*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)])
-        local.extend(boundaries.plans(ctx, [*local, *plans]))
-        local.extend(m for p in ctx.replays for m in mutate.containers(p))
     extra = list(branches.plan(ctx, claims, provider=provider, cache_dir=cache_dir, issues=issues))
     projected = replay.legacy(ctx, [*plans, *extra])
+
+    def route(p):
+        return scenarios.shared_argument(ctx, entrypoints.route(ctx, p, issues))
+
+    routed = [route(p) for p in (*plans, *extra, *projected)]
+    local = list(_local(ctx, plans, claims, include_side_effects))
+    if not include_side_effects:
+        local.extend(scenarios.file_variants(ctx, routed))
+        local = fix_inputs.bind(
+            ctx, claims, local, provider=provider, cache_dir=cache_dir, issues=issues
+        )
+    # A literal replay takes precedence over a synthesized ordinary input.
+    routed = [*(route(p) for p in local), *routed]
     unique = {}
-    routed = [
-        scenarios.shared_argument(ctx, entrypoints.route(ctx, p, issues))
-        for p in (*local, *plans, *extra, *projected)
-    ]
     allowed = {c.id for c in claims}
     for p in (
         *routed,
@@ -177,6 +190,25 @@ def plan(
         )
         unique.setdefault(key, mutate.scenario(p))
     return list(unique.values())
+
+
+def _local(ctx, plans, claims, include_side_effects):
+    seeds = plans
+    if not include_side_effects:
+        targets = {c.target for c in claims}
+        ctx = replace(
+            ctx,
+            replays=tuple(p for p in ctx.replays if p.target in targets),
+            boundaries=tuple(b for b in ctx.boundaries if b.target in targets),
+        )
+        # Keep the setup and other arguments, but never assume a check still
+        # applies after changing a value at a boundary.
+        seeds = [replace(p, claim_id=None, check=None, mutations=()) for p in plans]
+    examples = [*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)]
+    yield from examples
+    yield from boundaries.plans(ctx, [*examples, *seeds])
+    for p in ctx.replays:
+        yield from mutate.containers(p)
 
 
 def _forwarded_to(ctx, source, field):
