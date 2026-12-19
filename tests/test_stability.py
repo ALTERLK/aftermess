@@ -45,7 +45,13 @@ def test_failure_response_can_coexist_with_noise_and_is_reproducible():
     probe = Probe(Plan("x", adapter="http"), [{"method": "GET", "path": "/sample"}], {})
     log = pipeline.Diagnostics()
     (card,) = pipeline.review(
-        [probe], [samples(left, right)], {"x": "service.py:view"}, [], (), diagnostics=log
+        [probe],
+        [samples(left, right)],
+        {"x": "service.py:view"},
+        [],
+        (),
+        diagnostics=log,
+        include_side_effects=True,
     )
     record = cards.as_dict(card)
     assert not log.unstable and log.normalization[0]["reasons"] == record["normalization"]
@@ -83,7 +89,13 @@ def test_no_comparable_field_remains_unstable(left, right):
     log = pipeline.Diagnostics()
     item = Probe(Plan("f"), [], {})
     assert not pipeline.review(
-        [item], [samples(left, right)], {"f": "m.py:f"}, [], (), diagnostics=log
+        [item],
+        [samples(left, right)],
+        {"f": "m.py:f"},
+        [],
+        (),
+        diagnostics=log,
+        include_side_effects=True,
     )
     assert len(log.unstable) == 1 and not log.candidates
 

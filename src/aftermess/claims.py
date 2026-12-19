@@ -120,12 +120,15 @@ def extract_with_fields(
     *,
     provider: model.Provider | None = None,
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
+    include_side_effects: bool = False,
+    issues: list[dict] | None = None,
 ) -> tuple[list[Claim], tuple[str, ...]]:
-    """Cache the first extraction and at most one follow-up for uncovered clauses."""
-    if not ctx.planning_targets or not text.strip():
+    """Ask for explicit corrections by default, using a separate prompt and cache key."""
+    definitions = ctx.planning_targets if include_side_effects else ctx.targets
+    if not definitions or not text.strip():
         return [], ()
     targets = []
-    for t in ctx.planning_targets:
+    for t in definitions:
         definition = t.new or t.old
         targets.append(
             {
@@ -145,7 +148,7 @@ def extract_with_fields(
     seen = set()
     for attempt in range(2):
         raw = model.request_json(
-            model.prompt("claims"),
+            model.prompt("claims" if include_side_effects else "fixes"),
             {
                 "explanation": text,
                 "targets": targets,
@@ -158,6 +161,8 @@ def extract_with_fields(
         current, added, pending = _read(raw, text, anchors, target_ids)
         fields.update(dict.fromkeys(added))
         for c in current:
+            if not include_side_effects and c.kind != "fix":
+                continue
             target = ctx.aliases.get(c.target, c.target)
             identity = (c.quote, c.kind, target, c.scope, c.property)
             if identity in seen:
@@ -173,6 +178,13 @@ def extract_with_fields(
         anchors = {i: v for i, v in anchors.items() if i in pending}
         if attempt:
             logger.warning("Unaccounted clauses after follow-up: %s", ", ".join(anchors))
+    if not include_side_effects and issues is not None:
+        if pending:
+            issues.append(
+                {"stage": "extraction", "error": "说明分句未核对完", "clauses": sorted(pending)}
+            )
+        elif not current and raw["claims"]:
+            issues.append({"stage": "extraction", "error": "承诺原句未通过校验"})
     return result, tuple(fields)
 
 
@@ -182,6 +194,9 @@ def extract(
     *,
     provider: model.Provider | None = None,
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
+    include_side_effects: bool = False,
 ) -> list[Claim]:
     """Return validated claims only, retaining their original quotations."""
-    return extract_with_fields(text, ctx, provider=provider, cache_dir=cache_dir)[0]
+    return extract_with_fields(
+        text, ctx, provider=provider, cache_dir=cache_dir, include_side_effects=include_side_effects
+    )[0]

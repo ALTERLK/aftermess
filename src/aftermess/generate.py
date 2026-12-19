@@ -102,14 +102,23 @@ def plan(
     provider: model.Provider | None = None,
     cache_dir: Path = model.DEFAULT_CACHE_DIR,
     issues: list[dict] | None = None,
+    include_side_effects: bool = False,
 ) -> list[Plan]:
     """Require coverage for review. A diagnostic run may collect errors alongside valid plans."""
     targets = {t.id for t in ctx.targets}
     for claim in claims:
         if claim.target not in targets:
             raise ValueError(f"Unknown target: {claim.target}")
+    functions = ctx.planning_targets
+    if not include_side_effects:
+        existing = {t.id for t in ctx.targets if t.old}
+        claims = [c for c in claims if c.kind == "fix" and c.target in existing]
+        if not claims:
+            return []
+        requested = {c.target for c in claims}
+        functions = tuple(t for t in ctx.targets if t.id in requested)
     plans = []
-    for batch, linked in _batches(ctx.planning_targets, claims):
+    for batch, linked in _batches(functions, claims):
         ids = {t.id for t in batch}
         plans.extend(
             _batch(
@@ -120,27 +129,33 @@ def plan(
                 issues=issues,
                 entries=entrypoints.describe(ctx.entries, ids),
                 catalog=resources.describe(ctx, batch),
+                include_side_effects=include_side_effects,
             )
         )
     plans = [replace(p, target=ctx.aliases.get(p.target, p.target)) for p in plans]
     # A literal replay takes precedence over a synthesized ordinary input.
-    local = [*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)]
-    bounds = boundaries.plans(ctx, [*local, *plans])
+    local = []
+    if include_side_effects:
+        local.extend([*ctx.replays, *replay.legacy(ctx), *replay.recover(ctx, plans)])
+        local.extend(boundaries.plans(ctx, [*local, *plans]))
+        local.extend(m for p in ctx.replays for m in mutate.containers(p))
     extra = list(branches.plan(ctx, claims, provider=provider, cache_dir=cache_dir, issues=issues))
     projected = replay.legacy(ctx, [*plans, *extra])
     unique = {}
-    containers = [m for p in ctx.replays for m in mutate.containers(p)]
     routed = [
         scenarios.shared_argument(ctx, entrypoints.route(ctx, p, issues))
-        for p in (*local, *bounds, *containers, *plans, *extra, *projected)
+        for p in (*local, *plans, *extra, *projected)
     ]
+    allowed = {c.id for c in claims}
     for p in (
         *routed,
         *mutate.header_variants(routed),
         *mutate.multiline_variants(routed),
-        *scenarios.file_variants(ctx, routed),
+        *(scenarios.file_variants(ctx, routed) if include_side_effects else ()),
         *forwarding_variants(ctx, claims, routed),
     ):
+        if not include_side_effects and p.claim_id not in allowed:
+            continue
         key = json.dumps(
             [
                 p.target,
@@ -297,9 +312,10 @@ def _batch(
     issues: list[dict] | None = None,
     entries=(),
     catalog=None,
+    include_side_effects: bool,
 ) -> list[Plan]:
     data = model.request_json(
-        model.prompt("generate"),
+        model.prompt("generate" if include_side_effects else "generate_fixes"),
         {
             "claims": [asdict(c) for c in claims],
             "functions": [_function(t) for t in functions],
@@ -311,9 +327,12 @@ def _batch(
         cache_dir=cache_dir,
     )
     targets = {t.id for t in functions}
+    ordinary = targets if include_side_effects else set()
     if issues is None:
         plans = parse_plans(data, claims=claims, targets=targets)
-        _coverage(plans, claims, targets)
+        if not include_side_effects:
+            plans = [p for p in plans if p.claim_id]
+        _coverage(plans, claims, ordinary)
         return plans
 
     plans = []
@@ -324,9 +343,10 @@ def _batch(
         except ValueError as exc:
             issues.append({"stage": "plan", "error": str(exc), "plan": raw})
         else:
-            plans.append(item)
+            if include_side_effects or item.claim_id:
+                plans.append(item)
     try:
-        _coverage(plans, claims, targets)
+        _coverage(plans, claims, ordinary)
     except ValueError as exc:
         issues.append({"stage": "coverage", "error": str(exc), "targets": sorted(targets)})
     return plans

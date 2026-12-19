@@ -82,11 +82,20 @@ def test_imported_data_never_turns_into_an_executable_call(
         {"claims": []}, {"plans": [{"target": "t1", "args": [a]} for a in ("new", "other")]}
     )
     report = pipeline.audit(
-        tmp_path, "old", "new", "text", include_plans=(history,), plan_only=True, **opts
+        tmp_path,
+        "old",
+        "new",
+        "text",
+        include_plans=(history,),
+        plan_only=True,
+        include_side_effects=True,
+        **opts,
     )
     assert len(run.call_args.args[3]) == 2
     log = pipeline.Diagnostics()
-    regression._recorded(report.as_dict(), {"parent": "old", "commit": "new"}, "text", log)
+    regression._recorded(
+        report.as_dict(), {"parent": "old", "commit": "new"}, "text", log, include_side_effects=True
+    )
     assert log.probe_sets["prior1"]["retained"] == 1 and log.probe_sets["current"]["retained"] == 2
 
 
@@ -105,18 +114,25 @@ def test_live_run_executes_only_new_calls_and_offline_run_verifies_reused_inputs
 
     monkeypatch.setattr(pipeline.runner, "run_pair", run)
     report = pipeline.audit(
-        tmp_path, "old", "new", "text", include_plans=(path,), plan_only=True, **opts
+        tmp_path,
+        "old",
+        "new",
+        "text",
+        include_plans=(path,),
+        plan_only=True,
+        include_side_effects=True,
+        **opts,
     )
     raw = json.loads(json.dumps(report.as_dict()))
     meta = {"parent": "old", "commit": "new"}
     d = pipeline.Diagnostics()
-    regression._recorded(raw, meta, "text", d)
+    regression._recorded(raw, meta, "text", d, include_side_effects=True)
     assert d.probe_sets["current"] == {"retained": 1, "overlap": 1}
     assert d.probe_sets["prior1"]["retained"] == 1
     assert raw["plans"][0]["probes"] == [] and raw["issues"][0]["stage"] == "included"
     raw["included"].clear()
     with pytest.raises(ValueError, match="Incomplete"):
-        regression._recorded(raw, meta, "text", pipeline.Diagnostics())
+        regression._recorded(raw, meta, "text", pipeline.Diagnostics(), include_side_effects=True)
 
 
 def test_prior_cannot_cross_revisions_quotes_or_ambiguous_cases(tmp_path):
@@ -151,6 +167,7 @@ def test_offline_cli_can_add_history_without_a_provider_or_checkout(tmp_path, mo
 
     cmd = [
         "regression",
+        "--include-side-effects",
         str(tmp_path),
         "--case",
         "example",

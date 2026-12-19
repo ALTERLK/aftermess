@@ -84,8 +84,8 @@ class Report:
         lines = [
             "# 检查报告",
             "",
-            "| 案例 | 状态 | 原因 | 卡片 | 可比较探测 | 强卡命中 / 应检 |",
-            "| --- | --- | --- | ---: | ---: | ---: |",
+            "| 案例 | 状态 | 原因 | 卡片 | 可比较探测 | 强卡命中 / 应检 | 未匹配 |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: |",
         ]
         for case, row in zip(self.cases, data["cases"], strict=True):
             score = row.get("score")
@@ -97,6 +97,7 @@ class Report:
                 len(case.cards),
                 case.diagnostics.comparable_count,
                 hits,
+                score["unlabelled"] if score else "—",
             )
             text = [" ".join(str(v).splitlines()).replace("|", r"\|") for v in cells]
             lines.append("| " + " | ".join(text) + " |")
@@ -109,11 +110,21 @@ class Report:
         if totals := data.get("totals"):
             denominator = totals["matched"] + totals["missed"]
             recall = f"{totals['matched']} / {denominator}" if denominator else "—"
-            lines.append(f"参与评分 {totals['scored_cases']} 例，强卡召回 {recall}。")
+            issued = totals["matched"] + totals["weak_hits"] + totals["unlabelled"]
+            precision = f"{totals['matched']} / {issued}" if issued else "—"
+            lines.append(
+                f"参与评分 {totals['scored_cases']} 例，强卡召回 {recall}，严格精度 {precision}。"
+            )
+        for case in self.cases:
+            for item in case.diagnostics.excluded_claims:
+                quote = " ".join(item["claim"]["quote"].splitlines())
+                lines.append(
+                    f"\n- {case.id} · {item['function']} · 超出范围（{item['reason']}）“{quote}”"
+                )
         return "\n".join(lines) + "\n"
 
 
-def _score(case: Path, selected: list[Card]) -> Score | None:
+def _score(case: Path, selected: list[Card], *, include_side_effects: bool = False) -> Score | None:
     path = case / "verdict.yaml"
     if not path.is_file():
         return None
@@ -121,6 +132,8 @@ def _score(case: Path, selected: list[Card]) -> Score | None:
     if verdict.get("card_valid") is None:
         return None
     rows = verdict.get("mismatches") or []
+    if not include_side_effects:
+        rows = [row for row in rows if row["kind"] == "not_fixed"]
     records = {}
     actual = case / "actual.json"
     if selected and rows and actual.is_file():
@@ -168,6 +181,7 @@ def _recorded(
     log: pipeline.Diagnostics,
     *,
     include_plans: tuple[Path, ...] = (),
+    include_side_effects: bool = False,
 ) -> list[Card]:
     """Review data without requesting new inputs, running scripts or reading labels."""
     old, new = meta["parent"], meta["commit"]
@@ -176,11 +190,23 @@ def _recorded(
     batch = recordings.read(data, old, new, text, prior=keys)
     log.issues.extend(data.get("issues", []))
     log.imports.extend(data.get("imports", []))
-    if data.get("status") in pipeline.EXCLUDED:
+    log.excluded_claims.extend(data.get("excluded_claims", []))
+    if data.get("status") in (*pipeline.EXCLUDED, "未覆盖"):
         if batch.pairs or data["plans"] or not data.get("reason"):
-            raise ValueError("Inconsistent preflight result")
+            raise ValueError("Inconsistent early review result")
         log.status, log.reason = data["status"], data["reason"]
         return []
+    if include_side_effects and data.get("scope") == "fixes":
+        raise ValueError("A fix-only plan lacks ordinary inputs. Generate a new full review.")
+    if (
+        not include_side_effects
+        and data.get("scope") != "fixes"
+        and any(c.kind == "fix" for c in batch.claims)
+    ):
+        raise ValueError(
+            "Legacy plans can label new features as fixes. Use --include-side-effects "
+            "for the original scope or --include-plan with a new fix review."
+        )
     return pipeline.review(
         batch.probes,
         batch.pairs,
@@ -188,6 +214,7 @@ def _recorded(
         batch.claims,
         batch.fields,
         previous=prior,
+        include_side_effects=include_side_effects,
         diagnostics=log,
     )
 
@@ -200,11 +227,17 @@ def run_case(case: Path, *, recorded: dict | None = None, **options) -> CaseResu
         repo = case / repo
     text = (case / "explanation.md").read_bytes().decode("utf-8-sig")
     log = pipeline.Diagnostics()
+    include_side_effects = options.get("include_side_effects", False)
     if recorded is not None:
         if recorded["id"] != case.name:
             raise ValueError("Cached case ID mismatch")
         selected = _recorded(
-            recorded, meta, text, log, include_plans=options.get("include_plans", ())
+            recorded,
+            meta,
+            text,
+            log,
+            include_plans=options.get("include_plans", ()),
+            include_side_effects=include_side_effects,
         )
     else:
         if options.get("include_plans"):
@@ -214,7 +247,11 @@ def run_case(case: Path, *, recorded: dict | None = None, **options) -> CaseResu
         )
     if isinstance(selected, pipeline.PlanReport):
         return CaseResult(case.name, [], plan=selected, diagnostics=log)
-    score = None if log.status in pipeline.EXCLUDED else _score(case, selected)
+    score = (
+        None
+        if log.status in pipeline.EXCLUDED
+        else _score(case, selected, include_side_effects=include_side_effects)
+    )
     return CaseResult(case.name, selected, score, diagnostics=log)
 
 

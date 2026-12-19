@@ -189,6 +189,7 @@ def test_unstable_and_timeout_listed_separately_from_normalized_candidates():
         [],
         (),
         diagnostics=log,
+        include_side_effects=True,
     )
     assert result == []
     assert [e["probe"] for e in log.unstable] == ["0", "1"]

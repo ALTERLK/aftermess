@@ -47,7 +47,14 @@ def test_pipeline_routes_claims_and_only_reviews_usable_observations(
     normalize = Mock(side_effect=lambda pair, claim, **kw: None if pair.name == "p004.py" else pair)
     compare = Mock(side_effect=[None, None, None])
     result = pipeline.audit(
-        tmp_path, "before", "after", quote, normalize=normalize, compare=compare, **opts
+        tmp_path,
+        "before",
+        "after",
+        quote,
+        normalize=normalize,
+        compare=compare,
+        include_side_effects=True,
+        **opts,
     )
     assert result == []
     assert [call.args[0].name for call in normalize.call_args_list] == [
@@ -88,6 +95,7 @@ def test_real_runner_with_fake_review_and_cached_requests(box, offline):
         normalize=lambda p, c, **kw: p,
         compare=first_only,
         diagnostics=log,
+        include_side_effects=True,
         **opts,
     )
     assert not result
@@ -140,7 +148,9 @@ def test_plan_only_retains_claims_variants_and_unusable_pairs(
         ],
     ]
     monkeypatch.setattr(pipeline.runner, "run_pair", Mock(return_value=pairs))
-    result = pipeline.audit(tmp_path, "a", "b", "Trim.", plan_only=True, **opts).as_dict()
+    result = pipeline.audit(
+        tmp_path, "a", "b", "Trim.", plan_only=True, include_side_effects=True, **opts
+    ).as_dict()
     assert result["claims"] == [claim] and result["announced_fields"] == ("new",)
     plan, other, *daily = result["plans"]
     assert plan["claim_id"] == other["claim_id"] == "k1"
@@ -152,7 +162,9 @@ def test_plan_only_retains_claims_variants_and_unusable_pairs(
     assert variant["result"]["stable"] is False
     pairs.reverse()
     with pytest.raises(ValueError, match="order"):
-        pipeline.audit(tmp_path, "a", "b", "Trim.", plan_only=True, **opts)
+        pipeline.audit(
+            tmp_path, "a", "b", "Trim.", plan_only=True, include_side_effects=True, **opts
+        )
 
 
 def test_missing_observations_are_not_silently_treated_as_no_findings(
@@ -167,7 +179,7 @@ def test_missing_observations_are_not_silently_treated_as_no_findings(
     )
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in [1, 2]]})
     with pytest.raises(ValueError, match="two runs"):
-        pipeline.audit(tmp_path, "before", "after", "test", **opts)
+        pipeline.audit(tmp_path, "before", "after", "test", include_side_effects=True, **opts)
 
 
 def test_plan_only_reports_rejected_data_without_executing_it(
@@ -184,11 +196,13 @@ def test_plan_only_reports_rejected_data_without_executing_it(
         return [Pair(script.name, [], [], True, "unchanged", False, "", "")]
 
     monkeypatch.setattr(pipeline.runner, "run_pair", run)
-    report = pipeline.audit(tmp_path, "a", "b", "test", plan_only=True, **opts)
+    report = pipeline.audit(
+        tmp_path, "a", "b", "test", plan_only=True, include_side_effects=True, **opts
+    )
     assert report.issues[0]["plan"] == invalid
     assert report.issues[1]["stage"] == "render"
     assert report.issues[1]["probe"]["args"] == invalid_call["args"]
     assert not report.plans[0]["probes"]
     assert report.plans[1]["probes"][0]["result"]["name"] == "p001.py"
     with pytest.raises(ValueError, match="Invalid mutation path"):
-        pipeline.audit(tmp_path, "a", "b", "test", **opts)
+        pipeline.audit(tmp_path, "a", "b", "test", include_side_effects=True, **opts)

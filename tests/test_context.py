@@ -147,7 +147,7 @@ def test_visibility_change_and_extraction_call_the_correct_binding(box, offline)
             ]
         }
     )
-    plans = generate.plan([], ctx, **opts)
+    plans = generate.plan([], ctx, include_side_effects=True, **opts)
     assert len(plans) == 4 and {p.target for p in plans} == {t.id for t in ctx.targets}
     probe = mutate.expand(next(p for p in plans if p.target == fmt.id))[0]
     script = box.root / "check.py"

@@ -38,7 +38,7 @@ def test_branch_task_reuses_base_cache_and_can_reach_a_caller(offline, monkeypat
     }
     base = {"plans": [*daily, seed, {**seed, "args": ["d"], "mutations": []}]}
     opts = offline(base, {"plans": [ROW]}, {"plans": [ROW]})
-    plans = generate.plan([PROMISE], CTX, **opts)
+    plans = generate.plan([PROMISE], CTX, include_side_effects=True, **opts)
     branch = plans[-1]
     assert (branch.claim_id, branch.target, branch.decision) == ("f1", "t1", "x.split('|')")
     assert branch.origin == "branch:t2"
@@ -47,13 +47,13 @@ def test_branch_task_reuses_base_cache_and_can_reach_a_caller(offline, monkeypat
     assert payload["claims"][0]["entries"] == ["t2", "t1"]
     assert "other" not in messages[1]["content"]
     assert messages[0]["content"] == model.prompt("generate_branches")
-    assert generate.plan([PROMISE], CTX, **opts) == plans
+    assert generate.plan([PROMISE], CTX, include_side_effects=True, **opts) == plans
     assert opts["provider"].call_count == 2
     original = model.prompt
     monkeypatch.setattr(
         model, "prompt", lambda key: original(key) + ("\n" if key == "generate_branches" else "")
     )
-    assert generate.plan([PROMISE], CTX, **opts) == plans
+    assert generate.plan([PROMISE], CTX, include_side_effects=True, **opts) == plans
     assert opts["provider"].call_count == 3
     assert opts["provider"].call_args.args[2]["messages"][0]["content"].endswith("\n")
 

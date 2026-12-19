@@ -116,7 +116,7 @@ def test_route_new_helper_through_existing_wrapper(box, offline):
     ctx = context.collect(box.repo, a, b)
     t = next(t for t in ctx.targets if t.function == "_greet")
     options = offline({"plans": [{"target": t.id, "args": ["sample"]}]})
-    plans = generate.plan([], ctx, issues=[], **options)
+    plans = generate.plan([], ctx, issues=[], include_side_effects=True, **options)
     picked = next(p for p in plans if p.target == t.id and p.args == ["sample"])
     assert picked.adapter == "public" and picked.entry.endswith(":welcome")
     assert list(execute(box, ctx, [picked])) == [("sample", "SAMPLE")]

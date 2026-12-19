@@ -19,7 +19,7 @@ COUNTER = {"claim_id": "k1", "args": [""], "check": {"op": "no_error"}}
 
 def test_generation_uses_evidence_and_local_mutations(offline, review_context):
     opts = offline({"plans": [SEED, COUNTER, *DAILY]})
-    plans = generate.plan([FIX], review_context, **opts)
+    plans = generate.plan([FIX], review_context, include_side_effects=True, **opts)
     assert [p.target for p in plans] == ["t1"] * 4
     assert [p.claim_id for p in plans] == ["k1", "k1", None, None]
     assert [q.args[0] for p in plans for q in mutate.expand(p)] == [
@@ -43,12 +43,15 @@ def test_each_target_gets_ordinary_examples_without_any_claim(offline, review_co
     (t,) = review_context.targets
     ctx = replace(review_context, targets=(t, replace(t, id="t2", call_sites=(), tests=())))
     opts = offline({"plans": [*DAILY, *[{"target": "t2", "args": [i]} for i in (1, 2, 3)]]})
-    plans = generate.plan([], ctx, **opts)
+    plans = generate.plan([], ctx, include_side_effects=True, **opts)
     assert [p.target for p in plans] == ["t1", "t1", "t2", "t2", "t2"]
     assert all(p.claim_id is None for p in plans)
     with pytest.raises(ValueError, match="t2"):
         generate.plan(
-            [], replace(ctx, targets=(t, replace(t, id="t2"))), **offline({"plans": DAILY})
+            [],
+            replace(ctx, targets=(t, replace(t, id="t2"))),
+            include_side_effects=True,
+            **offline({"plans": DAILY}),
         )
 
 
@@ -62,7 +65,7 @@ def test_batches_keep_target_ids_and_only_receive_their_own_claims(
         {"plans": DAILY},
         {"plans": [SEED, COUNTER, *[{**item, "target": "t2"} for item in DAILY]]},
     )
-    plans = generate.plan([replace(FIX, target="t2")], ctx, **opts)
+    plans = generate.plan([replace(FIX, target="t2")], ctx, include_side_effects=True, **opts)
     assert [p.target for p in plans] == ["t1"] * 2 + ["t2"] * 4
     first, second = [
         json.loads(call.args[2]["messages"][1]["content"])
@@ -81,12 +84,14 @@ def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelope
     issues = []
     invalid = {**SEED, "mutations": [{"path": "args[1]", "op": "upper"}]}
     opts = offline({"plans": [invalid, *DAILY]})
-    plans = generate.plan([FIX], review_context, issues=issues, **opts)
+    plans = generate.plan([FIX], review_context, issues=issues, include_side_effects=True, **opts)
     assert len(plans) == 2
     assert [x["stage"] for x in issues] == ["plan", "coverage"]
     assert issues[0]["plan"] == invalid and "k1" in issues[1]["error"]
     with pytest.raises(ValueError, match="plans list"):
-        generate.plan([], review_context, issues=[], **offline({"plans": {}}))
+        generate.plan(
+            [], review_context, issues=[], include_side_effects=True, **offline({"plans": {}})
+        )
 
 
 @pytest.mark.parametrize(
@@ -106,7 +111,7 @@ def test_diagnostics_surface_missing_coverage_but_do_not_accept_invalid_envelope
 )
 def test_invalid_or_incomplete_plans_fail_before_execution(rows, offline, review_context):
     with pytest.raises(ValueError):
-        generate.plan([FIX], review_context, **offline({"plans": rows}))
+        generate.plan([FIX], review_context, include_side_effects=True, **offline({"plans": rows}))
 
 
 def test_atomic_claims_split_dense_batches_without_losing_a_target(review_context, monkeypatch):
@@ -130,13 +135,15 @@ def test_diagnostics_ignore_response_metadata_but_still_validate_each_plan(offli
         "comment": "text",
     }
     issues = []
-    plans = generate.plan([], review_context, issues=issues, **offline(payload))
+    plans = generate.plan(
+        [], review_context, issues=issues, include_side_effects=True, **offline(payload)
+    )
     assert len(plans) == len(DAILY)
     assert all(not p.kwargs and p.observe == "return" for p in plans)
     assert [i["stage"] for i in issues] == ["envelope", "plan"]
     assert issues[0]["fields"] == ["comment", "kwargs", "observe"]
     with pytest.raises(ValueError):
-        generate.plan([], review_context, **offline(payload))
+        generate.plan([], review_context, include_side_effects=True, **offline(payload))
 
 
 def test_forwarding_uses_arbitrary_quoted_fields_and_real_neighboring_requests():

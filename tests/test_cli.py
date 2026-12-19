@@ -35,7 +35,12 @@ def test_local_settings_are_scoped_and_environment_takes_precedence(
         ],
     )
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in "ab"]})
-    assert cli.main(["audit", ".", "a", "b", "message", "--plan-only"], **opts) == 0
+    assert (
+        cli.main(
+            ["audit", ".", "a", "b", "message", "--plan-only", "--include-side-effects"], **opts
+        )
+        == 0
+    )
     assert opts["provider"].call_count == 2
     for call in opts["provider"].call_args_list:
         url, key, body = call.args
@@ -111,7 +116,9 @@ def test_case_directory_id_and_regression_with_cached_fake_model(
         ],
     )
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in ["x", "y"]]})
-    opts.update(normalize=lambda p, c, **kw: p, compare=lambda *args: None)
+    opts.update(
+        include_side_effects=True, normalize=lambda p, c, **kw: p, compare=lambda *args: None
+    )
     for spec in ("c05", str(dirs[4])):
         assert cli.main(["case", spec], **opts) == 0
         row = json.loads(capsys.readouterr().out)
@@ -149,7 +156,7 @@ def test_plan_only_case_and_regression_skip_labels_and_review(box, offline, monk
     monkeypatch.chdir(box.root)
     opts = offline({"claims": []}, {"plans": [{"target": "t1", "args": [v]} for v in (" a ", 1)]})
     fail = Mock(side_effect=AssertionError("review was called"))
-    opts.update(normalize=fail, compare=fail)
+    opts.update(include_side_effects=True, normalize=fail, compare=fail)
     monkeypatch.setattr(pipeline.cards, "select", fail)
     assert cli.main(["case", "c01", "--plan-only"], **opts) == 0
     report = json.loads(capsys.readouterr().out)
@@ -185,7 +192,7 @@ def test_cached_regression_matches_fresh_run_and_rejects_incomplete_data(
     opts = offline(
         {"claims": []}, {"plans": [{"target": "t1", "args": [x]} for x in ["value", "A"]]}
     )
-    args = ["regression", str(root), "--case", "c01"]
+    args = ["regression", str(root), "--case", "c01", "--include-side-effects"]
     assert cli.main([*args, "--plan-only"], **opts) == 0
     report = json.loads(capsys.readouterr().out)
     assert cli.main(args, **opts) == 0

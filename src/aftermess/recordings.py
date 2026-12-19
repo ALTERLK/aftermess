@@ -63,7 +63,11 @@ def read(data: dict, old: str, new: str, text: str, *, prior: set[str] | None = 
     promises = parse_claims({"claims": data["claims"]}, explanation=text)
     known = {c.id: c for c in promises}
     fields = parse_announced_fields({"announced_fields": list(data["announced_fields"])})
-    functions = {}
+    functions = dict(data.get("claim_functions", {}))
+    if not functions.keys() <= {c.target for c in promises} or not all(
+        isinstance(name, str) and ":" in name for name in functions.values()
+    ):
+        raise ValueError("Invalid cached claim targets")
     probes, pairs = [], []
     repairs = defaultdict(list)
     for issue in data.get("issues", []):
@@ -161,6 +165,23 @@ def previous(rows: list[dict], old: str, new: str, explanation: str):
         keys.update(key for key, _, _ in index(batch))
         batches.append(batch)
     return batches, keys
+
+
+def for_fixes(batch: Batch, fixes: list[Claim], functions: dict[str, str]) -> Batch:
+    """A historical 'fix' could be a new feature. Require a current anchor on the same target."""
+    anchors = {(c.quote, functions[c.target]) for c in fixes if c.target in functions}
+    claims = [
+        c
+        for c in batch.claims
+        if c.kind == "fix" and (c.quote, batch.functions.get(c.target)) in anchors
+    ]
+    allowed = {c.id for c in claims}
+    selected = Batch([], [], batch.functions, claims, ())
+    for probe, pair in zip(batch.probes, batch.pairs, strict=True):
+        if probe.plan.claim_id in allowed:
+            selected.probes.append(probe)
+            selected.pairs.append(pair)
+    return selected
 
 
 def combine(previous: list[Batch], current: Batch, counts: dict) -> Batch:

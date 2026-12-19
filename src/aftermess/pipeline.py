@@ -53,6 +53,7 @@ class Diagnostics:
     probe_sets: dict = field(default_factory=dict)
     imports: list[dict] = field(default_factory=list)
     version_queries: list[dict] = field(default_factory=list)
+    excluded_claims: list[dict] = field(default_factory=list)
     comparable_count: int = 0
     status: str = ""
     reason: str = ""
@@ -110,11 +111,21 @@ class PlanReport:
     imports: list[dict] = field(default_factory=list)
     status: str = ""
     reason: str = ""
+    scope: str = "fixes"
+    excluded_claims: list[dict] = field(default_factory=list)
+    claim_functions: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         data = asdict(self)
         data.update(_counts(self.issues))
-        for key in ("included", "imports", "status", "reason"):
+        for key in (
+            "included",
+            "imports",
+            "status",
+            "reason",
+            "excluded_claims",
+            "claim_functions",
+        ):
             if not data[key]:
                 del data[key]
         return data
@@ -129,6 +140,7 @@ def _report(
     pairs: list[Pair],
     log: Diagnostics,
     included: list[dict],
+    include_side_effects: bool,
 ) -> PlanReport:
     targets = {t.id: t for t in ctx.targets}
     rows = []
@@ -163,6 +175,13 @@ def _report(
         log.imports,
         log.status,
         log.reason,
+        "all" if include_side_effects else "fixes",
+        log.excluded_claims,
+        {
+            t.id: f"{(t.new or t.old).file}:{t.function}"
+            for t in ctx.targets
+            if any(c.target == t.id for c in extracted)
+        },
     )
 
 
@@ -189,6 +208,35 @@ def _preflight(repo, ctx, log, python, worktrees_dir):
         log.reason = "导入预检失败 " + "、".join(errors)
 
 
+def _existing_fixes(ctx: Context, extracted: list[Claim], log: Diagnostics) -> list[Claim]:
+    """Exclude new targets using the paired definitions, before generating any inputs."""
+    targets = {t.id: t for t in ctx.targets}
+    active = []
+    for claim in extracted:
+        if claim.kind != "fix":
+            continue
+        target = targets[claim.target]
+        if target.old is not None:
+            active.append(claim)
+        else:
+            log.excluded_claims.append(
+                {
+                    "claim": asdict(claim),
+                    "function": f"{target.new.file}:{target.function}",
+                    "status": "超出范围",
+                    "reason": "旧版没有该函数",
+                }
+            )
+    if not active and (errors := [i["error"] for i in log.issues if i["stage"] == "extraction"]):
+        log.status, log.reason = "未覆盖", "、".join(errors)
+    elif not active:
+        log.status = "超出范围"
+        log.reason = (
+            "修复承诺对应的目标在旧版均不存在" if log.excluded_claims else "说明中没有修复承诺"
+        )
+    return active
+
+
 def audit(
     repo: Path,
     old: str,
@@ -202,6 +250,7 @@ def audit(
     python: str | Path | None = None,
     worktrees_dir: Path | None = None,
     plan_only: bool = False,
+    include_side_effects: bool = False,
     include_plans: tuple[Path, ...] = (),
     case_id: str | None = None,
     diagnostics: Diagnostics | None = None,
@@ -212,17 +261,32 @@ def audit(
     for file in ctx.skipped:
         logger.warning("Skipped unparseable file %s", file)
     _preflight(repo, ctx, log, python, worktrees_dir)
-    if log.status in EXCLUDED:
+    extracted, fields = [], ()
+    if log.status not in EXCLUDED:
+        extracted, fields = claims.extract_with_fields(
+            explanation,
+            ctx,
+            provider=provider,
+            cache_dir=cache_dir,
+            include_side_effects=include_side_effects,
+            issues=log.issues,
+        )
+        if not include_side_effects:
+            extracted = _existing_fixes(ctx, extracted, log)
+    if log.status:
         logger.warning("%s（%s）", log.status, log.reason)
         if plan_only:
-            return _report(ctx, [], (), [], [], [], log, [])
+            return _report(ctx, [], fields, [], [], [], log, [], include_side_effects)
         return []
     included = recordings.select(include_plans, ctx.old, ctx.new, case_id)
     prior, known = recordings.previous(included, ctx.old, ctx.new, explanation)
     functions = {t.id: f"{(t.new or t.old).file}:{t.function}" for t in ctx.targets}
-    extracted, fields = claims.extract_with_fields(
-        explanation, ctx, provider=provider, cache_dir=cache_dir
-    )
+    if prior and not include_side_effects:
+        known = {
+            key
+            for batch in prior
+            for key, _, _ in recordings.index(recordings.for_fixes(batch, extracted, functions))
+        }
     issues = log.issues
     collect_issues = plan_only or diagnostics is not None
     promises = {c.id: c for c in extracted}
@@ -232,6 +296,7 @@ def audit(
         provider=provider,
         cache_dir=cache_dir,
         issues=issues if collect_issues else None,
+        include_side_effects=include_side_effects,
     )
     probes = []
     retained = []
@@ -319,7 +384,9 @@ def audit(
         if pair.name != path.name:
             raise ValueError("Probe and result order disagree")
     if plan_only:
-        return _report(ctx, extracted, fields, plans, probes, pairs, log, included)
+        return _report(
+            ctx, extracted, fields, plans, probes, pairs, log, included, include_side_effects
+        )
 
     return review(
         [p for _, p in probes],
@@ -328,6 +395,7 @@ def audit(
         extracted,
         fields,
         previous=prior,
+        include_side_effects=include_side_effects,
         normalize=normalize,
         compare=compare,
         diagnostics=log,
@@ -342,12 +410,26 @@ def review(
     fields: tuple[str, ...],
     *,
     previous: list[recordings.Batch] | None = None,
+    include_side_effects: bool = False,
     normalize: Callable = normalization.normalize,
     compare: Callable = comparison.compare,
     diagnostics: Diagnostics | None = None,
 ) -> list[Card]:
     """Apply the same comparison and selection to fresh and previously recorded runs."""
     log = diagnostics if diagnostics is not None else Diagnostics()
+    if not include_side_effects:
+        ids = {c.id for c in extracted}
+        if any(p.plan.claim_id and p.plan.claim_id not in ids for p in probes):
+            raise ValueError("Unknown claim for probe")
+        extracted = [c for c in extracted if c.kind == "fix"]
+        if not extracted:
+            log.status, log.reason = "超出范围", "说明中没有修复承诺"
+            return []
+        current = recordings.for_fixes(
+            recordings.Batch(probes, pairs, functions, extracted, fields), extracted, functions
+        )
+        probes, pairs = current.probes, current.pairs
+        previous = [recordings.for_fixes(b, extracted, functions) for b in previous or ()]
     if previous:
         combined = recordings.combine(
             previous, recordings.Batch(probes, pairs, functions, extracted, fields), log.probe_sets
@@ -419,7 +501,7 @@ def review(
             log.normalization.append({**entry, "reasons": reasons})
         finding = compare(claim, probe, normalized)
         reviews.append(evidence.Review(probe, claim, normalized, finding))
-    ranked = list(evidence.assess(reviews))
+    ranked = list(evidence.assess(reviews, include_side_effects=include_side_effects))
     selected = cards.select(
         [f for f in ranked if f.priority >= evidence.MIN_PRIORITY], functions=functions
     )

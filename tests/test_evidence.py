@@ -34,7 +34,12 @@ def test_promised_indicator_does_not_hide_lost_details():
     marker = Plan("f", claim_id="a", observe="stdout", check=Check("contains", "!"))
     p = Probe(marker, ["notify", "line one\nline two"], {})
     (card,) = pipeline.review(
-        [p], [result("warn", "line one\nline two", "! line one")], {"f": "m.py:write"}, [c], ()
+        [p],
+        [result("warn", "line one\nline two", "! line one")],
+        {"f": "m.py:write"},
+        [c],
+        (),
+        include_side_effects=True,
     )
     assert card.finding.kind == "side_effect"
     assert "部分" in card.finding.cause
@@ -63,7 +68,12 @@ def test_low_quality_checks_stay_visible_in_diagnostics():
 def test_unrelated_ordinary_inputs_can_yield_three_independent_cards():
     items = [Probe(Plan(t), ["input"], {}) for t in "abc"]
     cards = pipeline.review(
-        items, [result(t, "1", "null") for t in "abc"], {t: "m.py:" + t for t in "abc"}, [], ()
+        items,
+        [result(t, "1", "null") for t in "abc"],
+        {t: "m.py:" + t for t in "abc"},
+        [],
+        (),
+        include_side_effects=True,
     )
     assert len(cards) == 3
 
@@ -82,7 +92,9 @@ def test_claim_coverage_is_specific_to_call_or_edit_not_the_whole_function():
         result("c", "failed", "unknown"),
     ]
     log = pipeline.Diagnostics()
-    assert not pipeline.review(items, rows, {"f": "m.py:reply"}, [claim], (), diagnostics=log)
+    assert not pipeline.review(
+        items, rows, {"f": "m.py:reply"}, [claim], (), diagnostics=log, include_side_effects=True
+    )
     assert [(r["probe"], r["status"]) for r in log.candidates] == [
         ("b", "证据不足"),
         ("c", "低于出卡门槛"),
@@ -94,20 +106,32 @@ def test_two_failed_synthetic_calls_need_support_but_an_existing_call_is_evidenc
     pair.old[0].update(exception="FileNotFoundError", exit_code=1)
     log = pipeline.Diagnostics()
     q = Probe(Plan("t"), [], {})
-    assert not pipeline.review([q], [pair], {"t": "m.py:load"}, [], (), diagnostics=log)
+    assert not pipeline.review(
+        [q], [pair], {"t": "m.py:load"}, [], (), diagnostics=log, include_side_effects=True
+    )
     assert log.candidates[0]["kind"] == "side_effect"
     replay = Probe(Plan("t", origin="replay:unchanged:main.py:10"), [], {})
-    assert pipeline.review([replay], [pair], {"t": "m.py:load"}, [], ())
+    assert pipeline.review([replay], [pair], {"t": "m.py:load"}, [], (), include_side_effects=True)
 
 
 def test_a_sequence_alone_does_not_establish_stream_semantics():
     probe = Probe(Plan("t", adapter="sequence"), [{"args": ["aa"]}, {"args": ["b"]}], {})
     data = result("a", '["aa", "b"]', '["a", "ab"]')
     plain = pipeline.Diagnostics()
-    assert not pipeline.review([probe], [data], {"t": "m.py:process"}, [], (), diagnostics=plain)
+    assert not pipeline.review(
+        [probe], [data], {"t": "m.py:process"}, [], (), diagnostics=plain, include_side_effects=True
+    )
     assert plain.candidates[0]["status"] == "低于出卡门槛" and not plain.normalization
     log = pipeline.Diagnostics()
-    assert not pipeline.review([probe], [data], {"t": "m.py:Stream.feed"}, [], (), diagnostics=log)
+    assert not pipeline.review(
+        [probe],
+        [data],
+        {"t": "m.py:Stream.feed"},
+        [],
+        (),
+        diagnostics=log,
+        include_side_effects=True,
+    )
     assert log.normalization[0]["reasons"] == ["流式分块边界"]
 
 
@@ -123,7 +147,9 @@ def test_real_http_and_command_failures_are_not_successful_returns():
     cmd = {**new, "stdout": '[{"exit_code":2,"stderr":"refused"}]'}
     assert not passes(check, cmd, old, "scenario")
     item = Probe(Plan("t", adapter="http"), [{"path": "/sample"}], {})
-    (one,) = pipeline.review([item], [pair], {"t": "app.py:route"}, [], ())
+    (one,) = pipeline.review(
+        [item], [pair], {"t": "app.py:route"}, [], (), include_side_effects=True
+    )
     assert one.finding.priority > 0 and one.finding.kind == "side_effect"
 
 
@@ -177,6 +203,7 @@ def test_same_resolved_error_is_not_an_extra_effect_at_its_public_caller():
         [claim],
         (),
         diagnostics=diagnostics,
+        include_side_effects=True,
     )
     assert {r["probe"] for r in diagnostics.candidates if not r["priority"]} == {"repeat"}
 
@@ -195,6 +222,7 @@ def test_more_output_does_not_disprove_a_specific_invariant():
         [claim],
         (),
         diagnostics=log,
+        include_side_effects=True,
     )
     assert [c.finding.evidence.name for c in cards] == ["b"]
     assert log.candidates[0]["priority"] == 0
@@ -223,6 +251,7 @@ def test_redirected_result_needs_evidence_for_the_entrys_contract():
         [claim],
         (),
         diagnostics=log,
+        include_side_effects=True,
     )
     assert len(log.candidates) == 3 and all(not c["priority"] for c in log.candidates)
 
@@ -276,5 +305,7 @@ def test_repeated_results_and_persisted_state_have_distinct_evidence():
             ("same_effect", "[1,1,2,1]"),
         )
     ]
-    cards = pipeline.review(probes, rows, {"x": "event.py:write"}, [], ())
+    cards = pipeline.review(
+        probes, rows, {"x": "event.py:write"}, [], (), include_side_effects=True
+    )
     assert [c.finding.evidence.name for c in cards] == ["state", "repeat"]

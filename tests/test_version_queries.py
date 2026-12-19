@@ -59,13 +59,23 @@ def test_audit_metadata_is_recorded_even_if_it_differs_between_identical_runs():
     pair = Pair("p.py", [first, second], [first, first], True, "unchanged", False, "", "")
     probe = Probe(Plan("t"), [], {})
     log = pipeline.Diagnostics()
-    assert not pipeline.review([probe], [pair], {"t": "a.py:read"}, [], (), diagnostics=log)
+    assert not pipeline.review(
+        [probe], [pair], {"t": "a.py:read"}, [], (), diagnostics=log, include_side_effects=True
+    )
     assert log.status == "已检查无卡" and log.comparable_count == 1
     assert log.version_queries == [{"probe": "p.py", "side": "old", "trial": 2, "commands": query}]
     assert second["version_queries"] == query
     timeout = replace(pair, observed="timeout")
     skipped = pipeline.Diagnostics()
-    assert not pipeline.review([probe], [timeout], {"t": "a.py:read"}, [], (), diagnostics=skipped)
+    assert not pipeline.review(
+        [probe],
+        [timeout],
+        {"t": "a.py:read"},
+        [],
+        (),
+        diagnostics=skipped,
+        include_side_effects=True,
+    )
     assert skipped.version_queries == log.version_queries
     assert skipped.status == "未覆盖" and "超时" in skipped.reason
 
