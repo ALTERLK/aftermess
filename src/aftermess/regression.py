@@ -70,6 +70,10 @@ class Report:
                 "max_false_per_case": max((s.unlabelled for s in scores), default=None),
                 "recall": matched / (matched + missed) if matched + missed else None,
                 "precision": matched / issued if issued else None,
+                "budget_skipped_count": sum(
+                    row.get("diagnostics", {}).get("budget_skipped_count", 0)
+                    for row in result["cases"]
+                ),
                 "unstable": sum(len(c.diagnostics.unstable) for c in self.cases),
                 "unevaluable": sum(len(c.diagnostics.unevaluable) for c in self.cases),
                 "unavailable": dict(unavailable),
@@ -84,18 +88,22 @@ class Report:
         lines = [
             "# 检查报告",
             "",
-            "| 案例 | 状态 | 原因 | 卡片 | 可比较探测 | 强卡命中 / 应检 | 未匹配 |",
-            "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+            "| 案例 | 状态 | 原因 | 卡片 | 可比较探测 | 预算省略（含变体） | 强卡命中 / 应检 | 未匹配 |",
+            "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
         ]
         for case, row in zip(self.cases, data["cases"], strict=True):
             score = row.get("score")
             hits = f"{score['matched']} / {score['matched'] + score['missed']}" if score else "—"
+            detail = row.get("diagnostics", {})
+            skipped = detail.get("budget_skipped_count", 0)
+            variants = detail.get("budget_skipped_variants", 0)
             cells = (
                 case.id,
                 row["status"],
                 row.get("reason", "—"),
                 len(case.cards),
                 case.diagnostics.comparable_count,
+                f"{skipped}（变体 {variants}）",
                 hits,
                 score["unlabelled"] if score else "—",
             )

@@ -4,12 +4,13 @@ import logging
 import subprocess
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import (
     adapters,
+    budget,
     cards,
     claims,
     context,
@@ -38,6 +39,10 @@ def _counts(issues):
             ("signature_repaired_count", "repair"),
         )
     }
+    skipped = [item for item in issues if item["stage"] == "budget"]
+    if skipped:
+        counts["budget_skipped_count"] = len(skipped)
+        counts["budget_skipped_variants"] = sum(i["mutation"] is not None for i in skipped)
     return counts if any(counts.values()) else {}
 
 
@@ -96,6 +101,10 @@ class Diagnostics:
         for item in self.issues:
             if item["stage"] in ("signature", "render"):
                 reasons["签名无法绑定" if item["stage"] == "signature" else "探测未生成"] += 1
+            elif item["stage"] == "planning":
+                reasons[item["error"]] += 1
+            elif item["stage"] == "budget":
+                reasons["预算不足未执行"] += 1
             elif item["stage"] == "cache":
                 reasons["缺少离线缓存"] += 1
         self.status = "无法评估" if environment_only else "未覆盖"
@@ -206,7 +215,7 @@ def _report(
     )
 
 
-def _preflight(repo, ctx, log, python, worktrees_dir, limits):
+def _preflight(repo, ctx, log, python, worktrees_dir, limits, schedule):
     """Check every module before requesting even the first claim."""
     if not ctx.targets:
         if ctx.skipped:
@@ -214,9 +223,18 @@ def _preflight(repo, ctx, log, python, worktrees_dir, limits):
         else:
             log.status, log.reason = "超出范围", "没有可检查的 Python 函数改动"
         return ctx
+    remaining = budget.remaining(schedule.deadline)
+    if not remaining:
+        log.status, log.reason = "未覆盖", "导入前单例预算耗尽"
+        return ctx
     try:
         log.imports = runner.preflight(
-            repo, ctx, python=python, worktrees_dir=worktrees_dir, limits=limits
+            repo,
+            ctx,
+            python=python,
+            worktrees_dir=worktrees_dir,
+            limits=replace(limits, budget=min(remaining, limits.budget)),
+            timings=schedule.imports,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         log.status, log.reason = "无法评估", f"导入预检失败（{type(exc).__name__}）{exc}"
@@ -272,11 +290,13 @@ def audit(
     diagnostics: Diagnostics | None = None,
 ) -> list[Card] | PlanReport:
     """Run both revisions, then return raw evidence or review the stable observations."""
+    schedule = budget.Schedule()
     original = context.collect(repo, old, new)
     log = diagnostics if diagnostics is not None else Diagnostics()
     for file in original.skipped:
         logger.warning("Skipped unparseable file %s", file)
-    ctx = _preflight(repo, original, log, python, worktrees_dir, import_limits)
+    ctx = _preflight(repo, original, log, python, worktrees_dir, import_limits, schedule)
+    provider = model.until(provider, schedule.deadline)
     extracted, routed, fields = [], [], ()
     if log.status not in EXCLUDED:
         # Map the complete explanation first, so a broken target's promise
@@ -290,6 +310,8 @@ def audit(
                 include_side_effects=include_side_effects,
                 issues=log.issues,
             )
+        except budget.Exhausted:
+            log.status, log.reason = "未覆盖", "抽取承诺时单例预算耗尽"
         except model.CacheMiss:
             log.issues.append({"stage": "cache", "request": "extraction"})
             log.status, log.reason = "未覆盖", "缺少承诺抽取的离线缓存"
@@ -334,6 +356,9 @@ def audit(
                     include_side_effects=include_side_effects,
                 )
             )
+        except budget.Exhausted:
+            issues.append({"stage": "planning", "error": "生成探测时单例预算耗尽"})
+            break
         except model.CacheMiss:
             issues.append(
                 {"stage": "cache", "request": "generation", "claims": [c.id for c in group]}
@@ -354,8 +379,9 @@ def audit(
                     retained.append((index, probe))
                     issues.append({"stage": "included", "probe": asdict(probe)})
                     continue
+                imports = {}
                 try:
-                    checked, script = adapters.prepare(probe, ctx)
+                    checked, script = adapters.prepare(probe, ctx, imports=imports)
                 except signatures.Rejected as exc:
                     issues.append({"stage": "signature", "error": str(exc), "probe": asdict(probe)})
                     continue
@@ -390,6 +416,15 @@ def audit(
                         continue
                 probe = checked
                 path = Path(folder) / f"p{len(scripts) + 1:03d}.py"
+                claim = promises.get(checked.plan.claim_id)
+                schedule.add(
+                    path.name,
+                    checked,
+                    bool(claim and claim.kind == "fix"),
+                    imports,
+                    (ctx.old, ctx.new),
+                    runner.TIMEOUT,
+                )
                 path.write_bytes(script.encode())
                 scripts.append(path)
                 probes.append((index, probe))
@@ -414,15 +449,36 @@ def audit(
                     )
         pairs = (
             runner.run_pair(
-                repo, ctx.old, ctx.new, scripts, python=python, worktrees_dir=worktrees_dir
+                repo,
+                ctx.old,
+                ctx.new,
+                scripts,
+                python=python,
+                worktrees_dir=worktrees_dir,
+                schedule=schedule,
             )
             if scripts
             else []
         )
 
-    for path, pair in zip(scripts, pairs, strict=True):
-        if pair.name != path.name:
-            raise ValueError("Probe and result order disagree")
+    completed = []
+    for path, item in zip(scripts, probes, strict=True):
+        index, probe = item
+        if path.name in schedule.skipped:
+            issues.append(
+                {
+                    "stage": "budget",
+                    "name": path.name,
+                    "plan_index": index,
+                    "claim_id": probe.plan.claim_id,
+                    "mutation": asdict(probe.mutation) if probe.mutation else None,
+                }
+            )
+        else:
+            completed.append((path.name, item))
+    if [p.name for p in pairs] != [name for name, _ in completed]:
+        raise ValueError("Probe and result order disagree")
+    probes = [item for _, item in completed]
     if plan_only:
         return _report(
             ctx, extracted, fields, plans, probes, pairs, log, included, include_side_effects
