@@ -28,7 +28,10 @@ def _stage(timings, name):
 
 
 def _summary(run):
-    data = {key: run.get(key) for key in ("status", "exception", "message", "tail", "blocks")}
+    data = {
+        key: run.get(key)
+        for key in ("status", "exception", "message", "tail", "blocks", "absent_target")
+    }
     for key in ("message", "tail"):
         if data[key]:
             data[key] = re.sub(
@@ -63,7 +66,9 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
         with _stage(timings, "write"):
             answer = requests.ask("write", prompt)
             try:
-                test = planning.parse_test(answer, h, directory)
+                test = planning.parse_test(
+                    answer, h, directory, old.revision.protected | new.revision.protected
+                )
             except (SyntaxError, ValueError, tokenize.TokenError) as exc:
                 feedback = {"source": answer.get("source"), "error": str(exc)}
                 row["attempts"].append(feedback)
@@ -97,6 +102,7 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
         new=result, target=_target(ctx, path, result, new.revision.targets), repeats=[], stable=True
     )
     row["old"] = execute(old)
+    decision.mark_absence(row["old"], result, path, old.revision, new.revision)
     frames = result.get("frames") or [{}]
     row["assertion"] = (
         result.get("exception") == "AssertionError"
@@ -134,11 +140,13 @@ def _verify(ctx, pair, inputs, requests, log, timings):
     pending = decision.candidates(log["tests"])
     if not pending:
         return []
+    controls = {r["hypothesis"]["id"]: r.get("test") for r in log["tests"]}
     evidence = [
         {
             "id": r["hypothesis"]["id"],
             "hypothesis": r["hypothesis"],
             "test": r["test"],
+            "control": controls.get(r.get("control")),
             "new": _summary(r["new"]),
             "old": _summary(r["old"]),
         }
@@ -153,11 +161,7 @@ def _verify(ctx, pair, inputs, requests, log, timings):
 
 def _metrics(log):
     tests = log["tests"]
-    finished = [
-        row
-        for row in tests
-        if row.get("stable") and "old" in row and row["old"]["status"] in ("passed", "failed")
-    ]
+    finished = [row for row in tests if decision.comparable(row)]
     log["comparable_count"] = len(finished)
     log["repair_counts"] = dict(Counter(str(row["repairs"]) for row in tests))
     covered = {

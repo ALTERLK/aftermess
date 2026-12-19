@@ -60,10 +60,40 @@ class Revision:
     modules: dict[str, str]
     blocks: dict[str, list[tuple[int, int]]]
     related: tuple[str, ...]
+    symbols: dict[str, dict[str, int]]
+    protected: frozenset[str]
 
     @property
     def targets(self):
         return {path: self.modules[path] for path in self.blocks}
+
+
+def _symbols(tree, modules, edits):
+    """Index definitions in changed files, including the owners of changed methods."""
+    protected = set()
+    symbols = {}
+
+    def visit(nodes, prefix, file):
+        for node in nodes:
+            if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            name = f"{prefix}.{node.name}"
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            symbols[file][name] = start
+            if any(start <= end and node.end_lineno >= begin for begin, end in edits[file]):
+                protected.add(name)
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, name, file)
+
+    for file in edits:
+        symbols[file] = {}
+        protected.add(modules[file])
+        try:
+            module = ast.parse(read(tree, file))
+        except SyntaxError:
+            continue
+        visit(module.body, modules[file], file)
+    return symbols, frozenset(protected)
 
 
 def _rank(tree, files, symbols, names, known):
@@ -123,7 +153,8 @@ def revisions(repo: Path, ctx: Context, trees: list[Path]) -> tuple[Revision, Re
     def build(i, sha):
         names = {Path(f).stem for f in edits[i]} - {"__init__"}
         related = _rank(trees[i], modules[i], symbols, names, known)
-        return Revision(sha, modules[i], edits[i], related)
+        definitions, protected = _symbols(trees[i], modules[i], edits[i])
+        return Revision(sha, modules[i], edits[i], related, definitions, protected)
 
     return build(0, ctx.old), build(1, ctx.new)
 

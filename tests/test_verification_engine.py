@@ -9,8 +9,14 @@ from aftermess.verification import engine
 QUOTE = "Accept surrounding whitespace on numeric fields."
 SOURCE = "def valid(text):\n    return text.isdecimal()\n"
 FIX = 'def valid(text):\n    return text.strip(" ").isdecimal()\n'
-CENTRE = {"file": "sample.py", "scenario": "padding", "expected": "accepted"}
-EDGE = {**CENTRE, "scenario": "tab padding"}
+CENTRE = {"file": "sample.py", "scenario": "padding", "input": " 12 ", "expected": "accepted"}
+EDGE = {
+    **CENTRE,
+    "scenario": "tab padding",
+    "input": "\t12\t",
+    "cue": "whitespace",
+    "dimension": "padding character",
+}
 PLAN = {"claims": [{"quote": QUOTE, "core": CENTRE, "gaps": [EDGE]}]}
 
 
@@ -97,6 +103,44 @@ def test_equal_core_failure_needs_direct_assertion(box, offline):
     (card,) = result["cards"]
     assert card["kind"] == "not_fixed"
     assert result["diagnostics"]["tests"][0]["needs_direct_check"]
+
+
+@pytest.mark.parametrize(
+    ("original", "definition", "setup", "call", "missing"),
+    [
+        ("", "def valid(text):", "from sample import valid", "valid", "sample.valid"),
+        (
+            "class Field: pass\n",
+            "class Field:\n def valid(self, text):",
+            "import sample",
+            "sample.Field().valid",
+            "sample.Field.valid",
+        ),
+    ],
+)
+def test_new_target_can_supply_a_control(box, offline, original, definition, setup, call, missing):
+    a = box.commit(original or "LIMIT = 2\n", "Starting point")
+    b = box.commit(
+        definition
+        + "\n    return int(text.strip(' '), 10) > 0 if text.strip(' ').isdigit() else 1 / 0\n",
+        "Add validator",
+    )
+
+    def run(value):
+        return {"source": f"{setup}\ndef test_it():\n    assert {call}({value!r})  # {QUOTE}\n"}
+
+    result = engine.audit(
+        box.repo, a, b, QUOTE, **offline(PLAN, run(" 12 "), run("\t12\t"), yes("p002"))
+    )
+    core, adjacent = result["diagnostics"]["tests"]
+    assert core["old"]["status"] == "不存在", core["old"]
+    assert core["old"]["absent_target"] == adjacent["old"]["absent_target"] == missing
+    assert core["new"]["status"] == "passed"
+    assert adjacent["new"]["project_error"] and adjacent["stable"]
+    assert result["diagnostics"]["comparable_count"] == 2
+    (card,) = result["cards"]
+    assert card["control"] == "p001" and card["old"]["status"] == "不存在"
+    assert card["new"]["exception"] == "ZeroDivisionError"
 
 
 def test_empty_scope_and_unusable_environment_do_not_produce_cards(box, offline):

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from .. import budget, context, runner
+from . import substitutions
 from .decision import environment_failure
 from .source import Revision, configuration
 
@@ -26,8 +27,9 @@ def _details(directory: Path) -> dict:
             continue
         extra = json.loads(child.read_bytes())
         data["imports"].update(extra["imports"])
-        for file, lines in extra.get("lines", {}).items():
-            data["lines"][file] = sorted(set(lines) | set(data["lines"].get(file, [])))
+        for field in ("lines", "entered"):
+            for file, lines in extra.get(field, {}).items():
+                data[field][file] = sorted(set(lines) | set(data[field].get(file, [])))
         data["errors"].extend(e for e in extra["errors"] if e.startswith("Module outside"))
     return data
 
@@ -35,7 +37,7 @@ def _details(directory: Path) -> dict:
 def _observe(run, data, revision, generated):
     phases = data.get("phases", [])
     failed = next((p for p in phases if p["outcome"] == "failed"), {})
-    error = data.get("failures", {}).get(failed.get("phase"), {})
+    error = data.get("failures", {}).get(failed.get("phase"), data.get("collection_failure", {}))
     lines = data.get("lines", {})
     hits = [
         [path, start, end]
@@ -70,8 +72,11 @@ def _observe(run, data, revision, generated):
         "status": status,
         "tail": reason[-4000:],
         "blocks": hits,
+        "entered": data.get("entered", {}),
+        "project_error": bool(project and project[-1] == frames[-1]),
         "changed_frame": any(f["file"] in revision.blocks for f in project),
         "imports": data.get("imports", {}),
+        "import_files": data.get("import_files", {}),
         "stubs": data.get("stubs", {}),
         "exit_code": data.get("returncode", run["exit_code"]),
     }
@@ -102,6 +107,8 @@ class Checkout:
             "stubs": stubs,
         }
         if generated:
+            for name in stubs:
+                substitutions.check(name, self.revision.protected)
             path = self.tree / generated
             if not path.resolve().is_relative_to(self.tree) or path.exists():
                 raise ValueError("Generated test path is unavailable")
@@ -158,16 +165,24 @@ class Checkout:
         if not items:
             log["note"] = "仓库未收集到测试，继续检查"
             return []
-        examples = list(dict.fromkeys(n.split("::", 1)[0] for n in items))
+        # A directory shared by a suite fixture can make every item in that file fail.
+        first = {}
         for node in items:
+            first.setdefault(node.split("::", 1)[0], node)
+        choices = dict.fromkeys([*first.values(), *items])
+        blocked = []
+        for node in list(choices)[:3]:
             result = self.invoke([node], deadline=deadline)
             log["runs"].append({"node": node, **result})
+            if result.get("outside_checkout"):
+                blocked.append(result["message"])
+                continue
             if (
                 result["status"] == "passed"
                 or (result["status"] == "failed" and not environment_failure(result))
                 or result.get("exception") == "AssertionError"
             ):
-                return [p for p in examples if p in self.revision.modules][:3]
+                return [p for p in first if p in self.revision.modules][:3]
             if result["tail"] != "没有执行唯一的测试":
                 raise PreflightFailure(result["tail"] or "已有测试未能执行")
-        raise PreflightFailure("所有候选测试均被跳过")
+        raise PreflightFailure("、".join(dict.fromkeys(blocked)) or "候选测试均被跳过")

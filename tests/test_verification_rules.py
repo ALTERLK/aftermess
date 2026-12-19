@@ -8,14 +8,23 @@ from aftermess import budget, model
 from aftermess.verification import decision, planning, requests, source
 
 QUOTE = "Restore single-line labels."
-SCENE = {"file": "label.py", "scenario": "a name", "expected": "one line"}
+SCENE = {"file": "label.py", "scenario": "a name", "input": "Alice", "expected": "one line"}
 
 
 def claim(quote, n=0):
     return {
         "quote": quote,
         "core": SCENE,
-        "gaps": [{**SCENE, "scenario": f"gap {i}"} for i in range(n)],
+        "gaps": [
+            {
+                **SCENE,
+                "scenario": f"gap {i}",
+                "input": "A" + "\n" * (i + 1) + "lice",
+                "cue": quote,
+                "dimension": "line breaks",
+            }
+            for i in range(n)
+        ],
     }
 
 
@@ -37,11 +46,28 @@ def test_cores_first_limits_and_verbatim_quotes():
         planning.hypotheses({"claims": [claim(QUOTE)]}, QUOTE, set(), [])
 
 
-def parse(body, **kw):
+def test_gap_requires_a_verbatim_cue_and_contrasting_concrete_input():
+    plan = claim(QUOTE, 1)
+    first = plan["gaps"][0]
+    plan["gaps"] = [
+        {**first, "input": SCENE["input"], "scenario": "a different description"},
+        {**first, "cue": "unrelated phrase"},
+        first,
+        {**first, "scenario": "same example repeated"},
+    ]
+    issues = []
+    core, gap = planning.hypotheses({"claims": [plan]}, QUOTE, {"label.py"}, issues)
+    assert gap["core_input"] == core["input"] == "Alice"
+    assert gap["input"] == "A\nlice" and gap["dimension"] == "line breaks"
+    assert [i["gap"] for i in issues] == [1, 2]
+
+
+def parse(body, protected=(), **kw):
     return planning.parse_test(
         {"source": "def test_label():\n" + body, **kw},
         {"quote": QUOTE, "id": "p001"},
         "spec",
+        protected,
     )
 
 
@@ -55,7 +81,7 @@ def test_every_assertion_needs_a_real_comment():
     with pytest.raises(ValueError, match="实际行为"):
         parse(f"    assert 2 == 3  # {QUOTE}\n")
     with pytest.raises(ValueError, match="替身"):
-        parse("    monkeypatch.setitem(sys.modules, 'pkg', substitute)\n" + valid)
+        parse("    monkeypatch.setitem(sys.modules, 'pkg', substitute)\n" + valid, {"pkg.run"})
     with pytest.raises(ValueError, match="替身"):
         parse(valid, stubs=["../pkg"])
 
@@ -63,24 +89,51 @@ def test_every_assertion_needs_a_real_comment():
 @pytest.mark.parametrize(
     "body",
     [
-        "from unittest.mock import Mock as X",
+        "from unittest.mock import patch as stub\n    stub('service.read')",
         "monkeypatch.setattr(service, 'read', lambda: 0)",
+        "monkeypatch.setattr('service.read', lambda: 0)",
         "service.read = lambda: 0",
-        "mocker.patch('pkg.reader')",
-        "class Substitute: pass",
+        "mocker.patch('service.Reader')",
+        "import service as s\n    patch.object(s, 'read')",
+        "from service import Reader as R\n    r = R()\n    r.load = lambda: 1",
+        "patch.dict('sys.modules', {'service': other})",
+        "mocker.patch.multiple(service, read=replacement)",
     ],
 )
 def test_internal_substitution_is_rejected(body):
-    with pytest.raises(ValueError):
-        parse(f"    {body}\n    assert service.read()  # {QUOTE}\n")
+    with pytest.raises(ValueError, match="被改实现"):
+        parse(
+            f"    {body}\n    assert service.read()  # {QUOTE}\n",
+            {"service.read", "service.Reader", "service.Reader.load"},
+        )
 
 
-def test_declared_module_must_also_be_installed_in_the_test():
-    assertion = f"    assert label('x')  # {QUOTE}\n"
-    with pytest.raises(ValueError, match="一致"):
-        parse(assertion, stubs=["absent_plugin"])
-    source_text = "    monkeypatch.setitem(sys.modules, 'absent_plugin', plugin)\n" + assertion
-    assert parse(source_text, stubs=["absent_plugin"]).stubs == ("absent_plugin",)
+def test_peripheral_substitutes_are_recorded_even_when_available():
+    test = parse(
+        f"""    from unittest.mock import Mock
+    class Display: pass
+    monkeypatch.setitem(sys.modules, 'missing_terminal', Display())
+    monkeypatch.setattr(service, 'screen', Display())
+    service.client = Mock()
+    assert service.read()  # {QUOTE}
+""",
+        {"service", "service.read"},
+        stubs=["missing_terminal"],
+    )
+    assert test.stubs == ("missing_terminal", "service.client", "service.screen")
+    with pytest.raises(ValueError, match="观测"):
+        parse(f"    sys.settrace(None)\n    assert label(1)  # {QUOTE}\n")
+
+
+def test_repeating_a_call_is_not_replacing_its_implementation():
+    code = f"""    from service import read
+    value = read()
+    value = read()
+    assert value  # {QUOTE}
+"""
+    assert not parse(code, {"service.read"}).stubs
+    with pytest.raises(ValueError, match="被改实现"):
+        parse(code.replace("value = read()", "read = lambda: 1"), {"service.read"})
 
 
 @pytest.mark.parametrize(
@@ -160,6 +213,40 @@ def test_identical_failure_environment_and_direct_property():
     assert not decision.select(pending, [{**review("check"), "direct_assertion": False}], SIDES)
     assert not decision.select(pending, [{**review("check"), "checks_claim": "yes"}], SIDES)
     assert decision.select(pending, [review("check")], SIDES)
+
+
+def test_missing_dependency_and_inactive_symbol_do_not_make_controls():
+    before = SimpleNamespace(symbols={}, modules={})
+    after = SimpleNamespace(symbols={"pkg.py": {"pkg.normalize": 12}}, modules={"pkg.py": "pkg"})
+    for missing in ({"module": "dependency"}, {"symbol": "pkg.typo"}, {"symbol": "pkg.normalize"}):
+        old = dict(status="invalid", missing=missing, imports={})
+        decision.mark_absence(old, {"entered": {}}, "pkg.py", before, after)
+        assert old["status"] == "invalid"
+    old.update(missing={"module": "pkg"})
+    decision.mark_absence(old, {"entered": {"pkg.py": [12]}}, "pkg.py", before, after)
+    assert old["status"] == "不存在" and old["absent_target"] == "pkg"
+    alias = dict(
+        status="invalid",
+        missing={"symbol": "temporary.normalize"},
+        import_files={"temporary": "pkg.py"},
+    )
+    decision.mark_absence(alias, {"entered": {"pkg.py": [12]}}, "pkg.py", before, after)
+    assert alias["absent_target"] == "pkg.normalize"
+
+
+def test_added_target_requires_matching_control_and_a_real_project_failure():
+    main, gap = row("base"), row("edge", gap=True)
+    main["new"] = observed(None)
+    for sample in [main, gap]:
+        sample["old"].update(status="不存在", absent_target="pkg.new")
+    assert not decision.candidates([main, gap])
+    gap["new"]["project_error"] = True
+    gap["old"]["absent_target"] = "pkg.other"
+    assert not decision.candidates([main, gap])
+    gap["old"]["absent_target"] = "pkg.new"
+    assert decision.candidates([main, gap]) == [gap]
+    main["new"] = observed()
+    assert not decision.candidates([main, gap])
 
 
 def test_unstable_unreviewed_and_same_origin():

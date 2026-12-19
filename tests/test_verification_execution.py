@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,61 @@ def test_preflight_configuration_and_trace(box):
         assert not list(after.tree.rglob("test_aftermess_*.py"))
 
 
+def test_preflight_retries_a_different_suite_with_private_home_and_temp(box):
+    outside = box.root / "persistent"
+    blocked = f"    open({str(outside)!r}, 'w').close()\n"
+    pair = history(
+        box,
+        {
+            "test_sample.py": (
+                "from sample import plus\ndef test_first():\n"
+                + blocked
+                + "def test_again():\n"
+                + blocked
+            ),
+            "test_other.py": """
+import os, tempfile
+from pathlib import Path
+from sample import plus
+
+def test_other():
+    folder = Path(tempfile.gettempdir()).resolve()
+    assert folder == Path(os.environ['HOME']).resolve() == Path(os.environ['TMP']).resolve()
+    assert folder.parent == Path.cwd().parent
+    (folder / 'note').write_text(str(plus(1)))
+""",
+        },
+    )
+    with checkouts(box, pair) as (_, after):
+        info = {}
+        after.revision = replace(after.revision, related=("test_sample.py", "test_other.py"))
+        after.check(info, after.deadline)
+        denied, accepted = info["runs"]
+        assert denied["outside_checkout"] and accepted["status"] == "passed"
+        assert accepted["node"].endswith("::test_other")
+        assert not outside.exists()
+
+
+def test_preflight_caps_denials_and_does_not_mask_real_permission_errors(box):
+    outside = box.root / "untouched"
+    tests = "".join(f"def test_{i}(): open({str(outside)!r}, 'w').close()\n" for i in range(4))
+    pair = history(box, {"test_sample.py": tests})
+    with checkouts(box, pair) as (_, after):
+        info = {}
+        with pytest.raises(execution.PreflightFailure, match="Write outside"):
+            after.check(info, after.deadline)
+        assert len(info["runs"]) == 3 and not outside.exists()
+    path = box.repo / "test_sample.py"
+    path.write_text("def test_read(): raise PermissionError('denied')\ndef test_ok(): pass\n")
+    box.git("add", path.name)
+    commits = pair[1], box.commit("def plus(n): return n\n", "Read a protected resource")
+    with checkouts(box, commits) as (_, after):
+        info = {}
+        with pytest.raises(execution.PreflightFailure, match="denied"):
+            after.check(info, after.deadline)
+        assert len(info["runs"]) == 1
+
+
 def test_empty_repository_and_isolated_command(box):
     (box.root / "pytest.ini").write_text("[pytest]\naddopts = --invalid-parent-option\n")
     pair = history(box, {"app.py": "from sample import plus\nprint(plus(3))\n"})
@@ -109,14 +165,18 @@ def test_bad_collection_and_outside_import_are_environment_failures(box):
             )
 
 
-def test_stub_must_be_missing_and_external(box):
+def test_available_peripheral_can_be_substituted_without_replacing_changed_module(box):
     pair = history(box)
     with checkouts(box, pair) as (_, after):
-        body = "import sample\ndef test_it(): assert sample.plus(1) == 2"
-        declared = trial(after, body, ["missing_third_party_addon"])
-        assert declared["status"] == "passed" and "missing_third_party_addon" in declared["stubs"]
-        assert "available module" in trial(after, body, ["os"])["tail"]
-        assert "project module" in trial(after, body, ["sample"])["tail"]
+        body = """import sample, shutil
+def test_it(monkeypatch):
+    monkeypatch.setattr(shutil, 'get_terminal_size', lambda: (1, 4))
+    assert sample.plus(shutil.get_terminal_size()[0]) == 2
+"""
+        declared = trial(after, body, ["shutil.get_terminal_size"])
+        assert declared["status"] == "passed" and "shutil.get_terminal_size" in declared["stubs"]
+        with pytest.raises(ValueError, match="被改实现"):
+            trial(after, body, ["sample"])
 
 
 def test_module_change_and_project_frame(box):

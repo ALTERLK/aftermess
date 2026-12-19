@@ -6,6 +6,19 @@ import tokenize
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from . import substitutions
+
+
+def _contrast(core, gap, quote):
+    cue, dimension = gap.get("cue"), gap.get("dimension")
+    before, after = core.get("input"), gap.get("input")
+    if not all(isinstance(v, str) and v.strip() for v in (cue, dimension, before, after)):
+        return None
+    # Case and whitespace are themselves meaningful input differences.
+    if cue not in quote or before == after:
+        return None
+    return {"cue": cue, "dimension": dimension, "core_input": before, "input": after}
+
 
 def hypotheses(answer, explanation, targets, issues):
     claims = answer.get("claims")
@@ -35,7 +48,20 @@ def hypotheses(answer, explanation, targets, issues):
                 if index == 0:
                     break
                 continue
-            key = (quote, case["file"], case["scenario"])
+            details = {"input": case["input"]} if isinstance(case.get("input"), str) else {}
+            if index:
+                details = _contrast(cases[0], case, quote)
+                if not details:
+                    issues.append(
+                        {
+                            "stage": "contrast",
+                            "index": number,
+                            "gap": index,
+                            "error": "缺少原文依据或与核心情况不同的具体输入",
+                        }
+                    )
+                    continue
+            key = (quote, case["file"], details.get("input", case["scenario"]))
             if key in seen:
                 if index == 0:
                     break
@@ -47,6 +73,7 @@ def hypotheses(answer, explanation, targets, issues):
                     "quote": quote,
                     "kind": "gap" if index else "core",
                     **{k: case[k] for k in ("file", "scenario", "expected")},
+                    **details,
                 }
             )
     if claims and not cores:
@@ -70,68 +97,13 @@ class TestFile:
         return f"{self.path}::{self.name}"
 
 
-def _validate_stubs(tree, stubs):
-    if not isinstance(stubs, list) or not all(
-        isinstance(name, str) and all(p.isidentifier() for p in name.split(".")) for name in stubs
-    ):
-        raise ValueError("无效的替身声明")
-    functions = {
-        n.name
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
-    installed = set()
-
-    def replacement(node):
-        if isinstance(node, ast.Call):
-            node = node.func
-        return isinstance(node, ast.Lambda) or isinstance(node, ast.Name) and node.id in functions
-
-    for item in ast.walk(tree):
-        if (
-            isinstance(item, ast.ImportFrom)
-            and (
-                (item.module or "").startswith("unittest.mock")
-                or item.module == "unittest"
-                and any(n.name == "mock" for n in item.names)
-            )
-            or isinstance(item, ast.Import)
-            and any(n.name.startswith("unittest.mock") for n in item.names)
-        ):
-            raise ValueError("不能替换已有的模块或实现，请用真实对象和可观察的输出")
-        if not stubs and isinstance(item, ast.ClassDef):
-            raise ValueError("请使用已有项目类型，不要在测试中重建类型")
-        if isinstance(item, ast.Assign) and any(isinstance(t, ast.Attribute) for t in item.targets):
-            if replacement(item.value) and not stubs:
-                raise ValueError("不能用测试函数替换项目实现")
-        if isinstance(item, ast.Call):
-            name = ast.unparse(item.func)
-            if name.startswith(("unittest.mock.", "mocker.")):
-                raise ValueError("不能替换项目对象")
-            if name.split(".")[-1] == "setattr" and item.args and replacement(item.args[-1]):
-                raise ValueError("只能更改输入状态，不得替换项目方法")
-            if name in {"exec", "eval", "sys.settrace", "sys.setprofile", "os.system"}:
-                raise ValueError("不允许动态执行或修改观测")
-            if name.endswith(".setitem") and len(item.args) > 1:
-                if ast.unparse(item.args[0]) in {"sys.modules", "modules"}:
-                    key = item.args[1]
-                    if not isinstance(key, ast.Constant) or key.value not in stubs:
-                        raise ValueError("未声明的模块替身")
-                    installed.add(key.value)
-        if isinstance(item, ast.Subscript) and isinstance(item.ctx, (ast.Store, ast.Del)):
-            if ast.unparse(item.value) in {"sys.modules", "modules"}:
-                raise ValueError("请用临时夹具安装已声明的模块替身")
-    if installed != set(stubs):
-        raise ValueError("替身声明必须与实际安装的模块一致")
-
-
-def parse_test(answer, hypothesis, directory):
+def parse_test(answer, hypothesis, directory, protected=()):
     text = answer.get("source")
     stubs = answer.get("stubs", [])
     if not isinstance(text, str) or not text.strip():
         raise ValueError("没有测试源文件")
     tree = ast.parse(text)
-    _validate_stubs(tree, stubs)
+    stubs = substitutions.validate(tree, stubs, protected)
     tests = [
         n
         for n in tree.body

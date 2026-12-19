@@ -28,6 +28,48 @@ def reached(result, path):
     )
 
 
+def mark_absence(old, new, path, before, after):
+    """Recognize a missing target only when the new run actually entered it."""
+    missing = old.get("missing")
+    if not missing or old["status"] not in ("invalid", "failed"):
+        return
+    module = after.modules[path]
+    entered = new.get("entered", {}).get(path, ())
+    added = {
+        name
+        for name, line in after.symbols[path].items()
+        if line in entered and name not in before.symbols.get(path, {})
+    }
+    name = missing.get("symbol")
+    if name and name not in added:
+        for alias, file in old.get("import_files", {}).items():
+            if file == path and name.startswith(alias + "."):
+                name = module + name[len(alias) :]
+                break
+    if "member" in missing and module in old["imports"]:
+        name = module + "." + missing["member"]
+    if name not in added:
+        # A newly introduced module may fail before the individual symbol is resolved.
+        package = missing.get("module", name)
+        if not (
+            package
+            and (module == package or module.startswith(package + "."))
+            and module not in before.modules.values()
+            and path not in before.modules
+        ):
+            return
+        name = module
+    old.update(status="不存在", absent_target=name)
+
+
+def comparable(row):
+    return (
+        row.get("stable")
+        and "old" in row
+        and row["old"]["status"] in ("passed", "failed", "不存在")
+    )
+
+
 def _same(left, right):
     return failure_signature(left, "test") == failure_signature(right, "test")
 
@@ -38,14 +80,23 @@ def qualify(row, controls):
     new, old = row["new"], row["old"]
     if not row["stable"]:
         return "新版失败不稳定"
-    if old["status"] not in ("passed", "failed"):
+    if not comparable(row):
         return "旧版无可比较结果"
     if new["status"] != "failed":
         return "新版已通过"
     if hypothesis["kind"] == "gap":
         if hypothesis["claim"] not in controls:
             return "缺少同一承诺的修复对照"
-        row["control"] = controls[hypothesis["claim"]]
+        control = controls[hypothesis["claim"]]
+        added = control["old"].get("absent_target")
+        if added or old.get("absent_target"):
+            if not added or added != old.get("absent_target"):
+                return "缺少同一新增目标的通过对照"
+            if environment_failure(new) or not new.get("project_error"):
+                return "新增目标未在项目代码中失败"
+        row["control"] = control["hypothesis"]["id"]
+    elif old["status"] == "不存在":
+        return "新增目标缺少通过的核心对照"
     elif old["status"] == "failed" and _same(new, old):
         if environment_failure(new):
             return "两版出现相同环境错误"
@@ -56,14 +107,17 @@ def qualify(row, controls):
 
 
 def candidates(rows):
-    comparable = [r for r in rows if "old" in r and r.get("stable")]
     controls = {
-        r["hypothesis"]["claim"]: r["hypothesis"]["id"]
-        for r in comparable
-        if r["hypothesis"]["kind"] == "core"
+        r["hypothesis"]["claim"]: r
+        for r in rows
+        if comparable(r)
+        and r["hypothesis"]["kind"] == "core"
         and r["new"]["status"] == "passed"
-        and r["old"]["status"] == "failed"
-        and not environment_failure(r["old"])
+        and (
+            r["old"]["status"] == "不存在"
+            or r["old"]["status"] == "failed"
+            and not environment_failure(r["old"])
+        )
     }
     pending = []
     for row in rows:

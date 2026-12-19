@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+import re
 import runpy
 import sys
 import tempfile
@@ -36,9 +37,38 @@ def restrict_writes(root, channel):
                 continue
             file = Path(os.fsdecode(raw)).resolve()
             if file != null and not any(file.is_relative_to(p) for p in (root, temporary, channel)):
-                raise PermissionError(f"Write outside temporary checkout: {file}")
+                error = PermissionError(f"Write outside temporary checkout: {file}")
+                error.outside_checkout = True
+                raise error
 
     sys.addaudithook(audit)
+
+
+def missing_binding(error):
+    """Use the actual import or attribute exception, never text printed by a test."""
+    if isinstance(error, ModuleNotFoundError) and error.name:
+        return {"module": error.name}
+    if isinstance(error, ImportError) and error.name:
+        match = re.match(r"cannot import name ['\"]([^'\"]+)['\"] from ", str(error))
+        if match:
+            return {"symbol": error.name + "." + match[1]}
+    if isinstance(error, AttributeError):
+        obj, name = getattr(error, "obj", None), getattr(error, "name", None)
+        if obj is not None and name:
+            if isinstance(obj, type(sys)):
+                return {"symbol": obj.__name__ + "." + name}
+            cls = obj if isinstance(obj, type) else type(obj)
+            return {"symbol": f"{cls.__module__}.{cls.__qualname__}.{name}"}
+        # Older interpreters do not provide AttributeError.obj or AttributeError.name.
+        match = re.fullmatch(r"module '([^']+)' has no attribute '([^']+)'", str(error))
+        if match:
+            return {"symbol": ".".join(match.groups())}
+        match = re.fullmatch(
+            r"(?:type object )?'([^']+)'(?: object)? has no attribute '([^']+)'", str(error)
+        )
+        if match:
+            return {"member": ".".join(match.groups())}
+    return {}
 
 
 class Observer:
@@ -49,6 +79,7 @@ class Observer:
         self.targets = spec["targets"]
         self.location = cache(self._location)
         self.lines = {file: set() for file in self.targets}
+        self.entered = {file: set() for file in self.targets}
         self.data = {"items": [], "phases": [], "imports": {}, "errors": []}
 
     def _location(self, filename):
@@ -71,6 +102,8 @@ class Observer:
             if message not in self.data["errors"]:
                 self.data["errors"].append(message)
         self.data["imports"][name] = actual
+        if file in self.targets:
+            self.data.setdefault("import_files", {})[name] = file
 
     def trace(self, frame, event, arg):
         if event != "call":
@@ -80,6 +113,8 @@ class Observer:
             return
         if frame.f_code.co_name == "<module>":
             self.origin(frame.f_globals.get("__name__", ""), frame.f_globals.get("__file__"))
+        else:
+            self.entered[file].add(frame.f_code.co_firstlineno)
         lines = self.lines[file]
 
         def observe(frame, event, arg):
@@ -102,6 +137,7 @@ class Observer:
                 if name in self.targets.values():
                     self.origin(name, getattr(module, "__file__", None))
             self.data["lines"] = {k: sorted(v) for k, v in self.lines.items()}
+            self.data["entered"] = {k: sorted(v) for k, v in self.entered.items() if v}
 
     def pytest_collection_finish(self, session):
         self.data["items"] = [item.nodeid for item in session.items]
@@ -110,6 +146,20 @@ class Observer:
     def pytest_collectreport(self, report):
         if report.failed:
             self.data["errors"].append(str(report.longrepr)[-4000:])
+
+    def pytest_exception_interact(self, node, call, report):
+        # Collection wraps top-level imports. Preserve the typed exception underneath.
+        if call.when != "collect" or not call.excinfo:
+            return
+        error = call.excinfo.value
+        if type(error).__name__ == "CollectError":
+            error = error.__cause__ or error.__context__
+        if isinstance(error, (ImportError, AttributeError)):
+            self.data["collection_failure"] = {
+                "exception": type(error).__name__,
+                "message": str(error),
+                "missing": missing_binding(error),
+            }
 
     def pytest_runtest_makereport(self, item, call):
         if not call.excinfo:
@@ -127,6 +177,8 @@ class Observer:
             "exception": type(error).__name__,
             "message": str(error),
             "frames": frames,
+            "outside_checkout": bool(getattr(error, "outside_checkout", False)),
+            "missing": missing_binding(error),
         }
 
     def pytest_runtest_logreport(self, report):
@@ -143,15 +195,8 @@ class Observer:
         import pytest
 
         pytest.hookimpl(tryfirst=True)(type(self).pytest_runtest_makereport)
-        for name in self.spec["stubs"]:
-            if any(m.split(".")[0] == name.split(".")[0] for m in self.modules.values()):
-                raise ValueError("Substitute targets a project module: " + name)
-            try:
-                importlib.import_module(name)
-            except (ImportError, OSError) as exc:
-                self.data.setdefault("stubs", {})[name] = f"{type(exc).__name__}: {exc}"
-            else:
-                raise ValueError("Substitute targets an available module: " + name)
+        # Do not import a peripheral just to label it. Its initialization may need a device.
+        self.data["stubs"] = {name: "使用替身" for name in self.spec["stubs"]}
         config = self.spec["config"]
         if not config:
             fallback = Path(__file__).with_name("empty.ini")
