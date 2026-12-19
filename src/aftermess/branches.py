@@ -35,7 +35,7 @@ def _decides(target):
     return False
 
 
-def _links(ctx):
+def links(ctx):
     """Resolve callers from the locations indexed in the new revision."""
     spans = defaultdict(list)
     edges = defaultdict(set)
@@ -129,7 +129,7 @@ def requests(ctx, claims, *, graph=None):
         return
     targets = {t.id: t for t in ctx.targets if t.new}
     if graph is None:
-        graph, _, _ = _links(ctx)
+        graph, _, _ = links(ctx)
     functions = {k: _function(t, ctx.old) for k, t in targets.items()}
     decisions = {k for k, t in targets.items() if _decides(t)}
     rows, included = [], {}
@@ -256,7 +256,7 @@ def _scenarios(item, replays, allowed, functions, callers, line_parsers):
 def plan(ctx, claims, *, provider, cache_dir, issues):
     if not claims:
         return
-    graph, callers, line_parsers = _links(ctx)
+    graph, callers, line_parsers = links(ctx)
     by_id = {c.id: c for c in claims}
     for payload in requests(ctx, claims, graph=graph):
         public = entrypoints.describe(ctx.entries, {f["id"] for f in payload["functions"]})

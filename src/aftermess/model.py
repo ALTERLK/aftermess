@@ -21,8 +21,14 @@ from urllib.parse import urlsplit
 
 Provider = Callable[[str, str, dict], dict]
 DEFAULT_CACHE_DIR = Path(".local/model-cache")
+
+
 _NAMES = {"AFTERMESS_BASE_URL", "AFTERMESS_MODEL", "AFTERMESS_API_KEY"}
 _defaults: ContextVar[dict[str, str] | None] = ContextVar("defaults", default=None)
+
+
+class CacheMiss(LookupError):
+    """An offline provider has no recorded response for this exact input."""
 
 
 @contextmanager

@@ -116,10 +116,18 @@ class Report:
                 f"参与评分 {totals['scored_cases']} 例，强卡召回 {recall}，严格精度 {precision}。"
             )
         for case in self.cases:
+            for target in case.diagnostics.unavailable_targets:
+                lines.append(
+                    f"\n- {case.id} · {target['function']} · 无法评估（{target['reason']}）"
+                )
             for item in case.diagnostics.excluded_claims:
                 quote = " ".join(item["claim"]["quote"].splitlines())
                 lines.append(
-                    f"\n- {case.id} · {item['function']} · 超出范围（{item['reason']}）“{quote}”"
+                    f"\n- {case.id} · {item['function']} · {item['status']}（{item['reason']}）“{quote}”"
+                )
+            for route in case.diagnostics.routed_claims:
+                lines.append(
+                    f"\n- {case.id} · {route['claim_id']} · {route['source']} 通过 {route['function']} 检查"
                 )
         return "\n".join(lines) + "\n"
 
@@ -191,6 +199,9 @@ def _recorded(
     log.issues.extend(data.get("issues", []))
     log.imports.extend(data.get("imports", []))
     log.excluded_claims.extend(data.get("excluded_claims", []))
+    log.unavailable_targets.extend(data.get("unavailable_targets", []))
+    log.routed_claims.extend(data.get("routed_claims", []))
+    log.fix_links.extend(data.get("fix_links", []))
     if data.get("status") in (*pipeline.EXCLUDED, "未覆盖"):
         if batch.pairs or data["plans"] or not data.get("reason"):
             raise ValueError("Inconsistent early review result")

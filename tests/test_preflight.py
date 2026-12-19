@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from aftermess import adapters, context, pipeline, resources, runner
+from aftermess import adapters, context, pipeline, regression, resources, runner
 from aftermess.schema import Plan, Probe
 
 
@@ -96,7 +96,7 @@ def test_layout_is_per_revision_and_imports_are_checked_once_per_module(box):
 
 
 def test_preflight_imports_every_module_both_sides_before_any_request(box, offline):
-    stage(box, "extra.py", "def read(): return 1\n")
+    stage(box, "extra.py", "import missing_reader\ndef read(): return 1\n")
     old = box.commit("import missing_sample_dependency\ndef parse(): return 1\n", "Before")
     stage(box, "extra.py", "def read(): return 2\n")
     new = box.commit("def parse(): return 2\n", "After")
@@ -109,15 +109,77 @@ def test_preflight_imports_every_module_both_sides_before_any_request(box, offli
     assert "旧版 sample" in report["reason"] and "ModuleNotFoundError" in report["reason"]
     assert "missing_sample_dependency" in report["reason"]
     assert [(row["side"], row["module"], row["ok"]) for row in report["imports"]] == [
-        ("old", "extra", True),
+        ("old", "extra", False),
         ("old", "sample", False),
         ("new", "extra", True),
         ("new", "sample", True),
     ]
     assert not report["plans"] and not report["claims"]
+    assert {i["function"] for i in report["unavailable_targets"]} == {
+        "extra.py:read",
+        "sample.py:parse",
+    }
     opts["provider"].assert_not_called()
     assert not opts["cache_dir"].exists()
     assert not list(destination.iterdir()) and box.worktrees().count(b"worktree ") == 1
+
+
+def test_partial_import_failure_keeps_healthy_claim_and_records_blocked_claim(box, offline):
+    stage(box, "extra.py", "def clean(x): return x\n")
+    old = box.commit("import missing_sample_dependency\ndef parse(): return 1\n", "Before")
+    stage(box, "extra.py", "def clean(x): return x.strip()\n")
+    new = box.commit("def parse(): return 2\n", "After")
+    ids = {t.function: t.id for t in context.collect(box.repo, old, new).targets}
+    text = "Fix padded names. Repair parsing."
+    opts = offline(
+        {
+            "claims": [
+                dict(
+                    id="a",
+                    target=ids["clean"],
+                    kind="fix",
+                    quote="Fix padded names.",
+                    scope="names",
+                    property="strips spaces",
+                ),
+                dict(
+                    id="b",
+                    target=ids["parse"],
+                    kind="fix",
+                    quote="Repair parsing.",
+                    scope="values",
+                    property="no error",
+                ),
+            ]
+        },
+        {
+            "plans": [
+                dict(
+                    claim_id="a",
+                    args=[" n "],
+                    check={"op": "equals", "value": "n"},
+                    mutations=[{"path": "args[0]", "op": "space"}],
+                ),
+                dict(claim_id="a", args=["plain"], check={"op": "equals", "value": "plain"}),
+            ]
+        },
+    )
+    raw = pipeline.audit(box.repo, old, new, text, plan_only=True, **opts).as_dict()
+    assert {row["function"] for row in raw["plans"]} == {"clean"}
+    assert [c["id"] for c in raw["claims"]] == ["a"]
+    (failure,) = raw["unavailable_targets"]
+    assert failure["function"] == "sample.py:parse"
+    assert "旧版 sample" in failure["reason"] and "missing_sample_dependency" in failure["reason"]
+    (excluded,) = raw["excluded_claims"]
+    assert excluded["status"] == failure["status"] == "无法评估"
+    assert excluded["claim"]["id"] == "b"
+    log = pipeline.Diagnostics()
+    cards = regression._recorded(raw, {"parent": old, "commit": new}, text, log)
+    assert log.status == "已检查无卡" and log.comparable_count == 3
+    assert log.unavailable_targets == [failure] and log.excluded_claims == [excluded]
+    md = regression.Report([regression.CaseResult("sample", cards, diagnostics=log)]).markdown()
+    assert "无法评估" in md and "Repair parsing." in md and "sample.py:parse" in md
+    assert box.worktrees().count(b"worktree ") == 1
 
 
 def test_preflight_checks_existing_module_when_only_the_function_is_new(box):
