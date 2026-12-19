@@ -52,6 +52,10 @@ def main(argv: list[str] | None = None, **options) -> int:
     )
     parser = argparse.ArgumentParser(prog="aftermess", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    sample = commands.add_parser("demo", help="Run the synthetic offline review (default)")
+    sample.add_argument(
+        "--reproduce", action="store_true", help="Call both examples directly in both revisions"
+    )
     audit = commands.add_parser("audit", parents=[common], help="Review two commits")
     audit.add_argument("repo", type=Path)
     audit.add_argument("old")
@@ -69,7 +73,18 @@ def main(argv: list[str] | None = None, **options) -> int:
         type=Path,
         help="Review a saved regression --plan-only report without calling a provider or running probes",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args((sys.argv[1:] if argv is None else argv) or ["demo"])
+    if args.action == "demo":
+        from . import demo
+
+        try:
+            data = demo.launch(args.reproduce)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Demo failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+
     options.setdefault("python", args.python)
     options.setdefault("cache_dir", args.cache_dir)
     if args.include_side_effects:

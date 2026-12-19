@@ -1,0 +1,28 @@
+{
+  "plans": [
+    {
+      "args": [
+        "auto"
+      ],
+      "check": {
+        "op": "no_error"
+      },
+      "claim_id": "k1",
+      "mutations": [
+        {
+          "op": "upper",
+          "path": "args[0]"
+        }
+      ]
+    },
+    {
+      "args": [
+        "10"
+      ],
+      "check": {
+        "op": "no_error"
+      },
+      "claim_id": "k1"
+    }
+  ]
+}
