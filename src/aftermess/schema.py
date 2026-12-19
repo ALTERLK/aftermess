@@ -241,6 +241,7 @@ class Card:
     finding: Finding
     description: str
     function: str = ""
+    same_origin: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ import json
 import re
 from dataclasses import dataclass, replace
 
+from .console import printed_exception
 from .runner import outcome, summarize
 from .schema import Claim, Observation, Pair
 from .stability import location, shared_mask
@@ -70,6 +71,34 @@ def _clean_text(text, notes):
         notes.append("CRLF 换行")
         text = text.replace("\r\n", "\n")
     return _VOLATILE.sub(mask, text)
+
+
+def failure_signature(run: Observation, adapter: str) -> tuple[str, str] | None:
+    """Identify a single typed failure in the observation or its public entry results."""
+    if run["timeout"]:
+        return None
+    rows = [run]
+    if adapter in {"cli", "scenario", "http"}:
+        data = value(run["stdout"])
+        for item in data if isinstance(data, list) else [data]:
+            if not isinstance(item, dict):
+                continue
+            command = adapter != "http" and type(item.get("exit_code")) is int
+            server_error = type(item.get("status")) is int and item["status"] >= 500
+            if command or server_error:
+                rows.append(item)
+    failures = set()
+    for row in rows:
+        kind, message = row.get("exception"), row.get("message")
+        if isinstance(kind, str) and kind:
+            if not isinstance(message, str):
+                return None
+            failures.add((kind, _clean_text(message, []).strip()))
+        else:
+            for key in ("stdout", "stderr", "captured_stdout"):
+                if error := printed_exception(row.get(key)):
+                    failures.add((error[0], _clean_text(error[1], []).strip()))
+    return failures.pop() if len(failures) == 1 else None
 
 
 def _lines(data, notes):

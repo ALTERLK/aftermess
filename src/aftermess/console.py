@@ -23,3 +23,16 @@ def printed_failure(text: str) -> bool:
         r"(?i)\b(?:example|expected|handled)(?: (?:output|error|exception))?:\s*$",
         head,
     )
+
+
+def printed_exception(text: str) -> tuple[str, str] | None:
+    """Read the final traceback's exception, even when cleanup prints more lines."""
+    if not printed_failure(text):
+        return None
+    parts = _HEADER.split(text)
+    lines = parts[-1].splitlines() if len(parts) > 1 else [text.rstrip().rpartition("\n")[2]]
+    for line in lines:
+        if _TERMINAL.fullmatch(line):
+            kind, _, message = line.partition(":")
+            return kind, message.strip()
+    return None
