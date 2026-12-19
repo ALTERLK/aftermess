@@ -1,6 +1,7 @@
 """Compare observed contents with an executable check and the original promise."""
 
-from .normalize import NormalizedPair, unavailable, value
+from .console import printed_failure
+from .normalize import NormalizedPair, timeout_side, unavailable, value
 from .runner import outcome
 from .schema import Check, Claim, Finding, Observation, Pair, Probe
 
@@ -43,6 +44,12 @@ def failed_entry(data, adapter: str) -> bool:
             return True
         if adapter != "http" and row.get("exit_code") and ("stderr" in row or "stdout" in row):
             return True
+        if (
+            adapter != "http"
+            and row.get("exit_code") == 0
+            and any(printed_failure(row.get(key)) for key in ("stdout", "stderr"))
+        ):
+            return True
     return False
 
 
@@ -63,7 +70,9 @@ def passes(check: Check, run: Observation, old: Observation, adapter: str = "dir
     if outcome(run)[0] != "stdout":
         return False
     if check.op == "no_error":
-        return not failed_entry(value(run["stdout"]), adapter)
+        return not failed_entry(value(run["stdout"]), adapter) and not any(
+            printed_failure(run.get(key)) for key in ("stdout", "captured_stdout", "stderr")
+        )
     text = run["stdout"]
     actual = value(text)
     if check.op == "equals":
@@ -120,14 +129,25 @@ def lost_text(probe: Probe, pair: Pair) -> str:
 
 def compare(claim: Claim | None, probe: Probe, pair: Pair) -> Finding | None:
     """Return a candidate. Equal results require an independent control at batch review."""
-    if unavailable(pair, getattr(pair, "function", "") or probe.plan.target or ""):
+    check = probe.plan.check
+    absolute = bool(claim and claim.kind == "fix" and check and check.op != "unchanged")
+    if unavailable(
+        pair, getattr(pair, "function", "") or probe.plan.target or "", allow_partial=absolute
+    ):
         return None
     if claim is not None and probe.plan.claim_id != claim.id:
         raise ValueError("Probe and claim do not match")
     old, new = pair.old[0], pair.new[0]
+    if missing := timeout_side(pair):
+        if missing == "new" or passes(check, new, old, probe.plan.adapter):
+            return None
+        return Finding("not_fixed", probe, pair, claim, "新版未通过承诺检查，旧版超时，对照缺失")
     changed = not equivalent(old, new)
-    check = probe.plan.check
     if claim and claim.kind == "fix":
+        if check and check.op == "no_error":
+            changed |= passes(check, old, old, probe.plan.adapter) != passes(
+                check, new, old, probe.plan.adapter
+            )
         # A declared field can itself be the subject of the check. Inspect it
         # before treating its removal during normalization as a failed fix.
         if (

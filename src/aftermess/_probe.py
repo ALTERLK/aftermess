@@ -124,6 +124,13 @@ def main(data, install, scene, watch, plain, materialize, dispatch, client, comm
                     result = materialize(
                         invoke(*step.get("args", []), **step.get("kwargs", {})), loop
                     )
+        if config.get("check_output") and os.environ.get("AFTERMESS_CAPTURE"):
+            # The return value still owns stdout. Save printed diagnostics separately.
+            text = ""
+            if capture:
+                stream.seek(0)
+                text = stream.read()
+            Path(os.environ["AFTERMESS_CAPTURE"]).write_text(text, encoding="utf-8")
     if not capture:
         return
     if watched is not None:

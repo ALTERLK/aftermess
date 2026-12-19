@@ -56,7 +56,7 @@ def type_controls(probes: list[Probe], pairs: list[Pair]) -> dict[str, str]:
         return controls
     for q, p in zip(probes, pairs, strict=True):
         matches = errors.get(channel(q))
-        if not matches or len(p.new) != 2 or p.new[0] != p.new[1]:
+        if not matches or p.observed == "timeout" or len(p.new) != 2 or p.new[0] != p.new[1]:
             continue
         # A mechanical variation can take a no-op path on both revisions.
         # It needs to show a repair of its own to establish an independent call.
@@ -82,7 +82,7 @@ def type_controls(probes: list[Probe], pairs: list[Pair]) -> dict[str, str]:
 def _control(item):
     """A check can be calibrated with an independently successful fix in the same batch."""
     check = item.probe.plan.check
-    if not item.claim or item.claim.kind != "fix" or not check:
+    if not item.claim or item.claim.kind != "fix" or not check or item.pair.observed == "timeout":
         return False
     old, new = item.pair.old[0], item.pair.new[0]
     adapter = item.probe.plan.adapter
@@ -130,6 +130,10 @@ def _fix(item, examples):
         return 0, "结果相同，缺少同一承诺下的独立成功对照"
     if q.mutation and _document_changed(q):
         return 0, "变体改写了多行内容，原检查未必适用"
+    if old["timeout"]:
+        if check and check.op != "unchanged" and (not q.mutation or examples):
+            return 3, "新版两次均未通过独立检查，旧版超时，对照缺失"
+        return 0, "旧版超时，缺少可用于变体的成功对照"
     if (
         q.mutation
         and not item.finding.needs_control

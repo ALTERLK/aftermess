@@ -283,6 +283,7 @@ def _render(probe, ctx, *, preflight):
         "calls": calls,
         "receiver": receiver,
         "observe": plan.observe,
+        "check_output": bool(plan.check and plan.check.op == "no_error"),
         **extra,
         "adapter": plan.adapter,
         "command": _command_spec(ctx, entry),
