@@ -2,6 +2,8 @@
 
 import ast
 import json
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -28,7 +30,12 @@ def scripts(box, ctx, *plans):
 
 @pytest.mark.parametrize(
     "directory,init,relative,package",
-    [("src", False, True, "src"), ("src", True, False, "src"), ("src/pkg", True, True, "pkg")],
+    [
+        ("src", False, True, "src"),
+        ("src", True, False, "src"),
+        ("src/pkg", True, True, "pkg"),
+        ("3rd-party/labels", True, True, "3rd-party.labels"),
+    ],
 )
 def test_package_context_survives_import_and_command_dispatch(
     box, directory, init, relative, package
@@ -55,6 +62,7 @@ if __name__ == "__main__":
     (box.repo / file).write_bytes(b"raise AssertionError('live file')\n")
     ctx = context.collect(box.repo, old, new)
     (target,) = ctx.targets
+    assert all(row["ok"] for row in runner.preflight(box.repo, ctx))
     entry = next(e for e in ctx.entries if e.adapter == "cli")
     direct = Plan(target.id)
     command = Plan(target.id, adapter="cli", entry=entry.id, args=["one two"])
@@ -72,6 +80,49 @@ if __name__ == "__main__":
                 "stderr": "",
             }
             assert json.loads(batch["stdout"]) == [result, result]
+
+
+@pytest.mark.parametrize("version", ["3.9", "3.10"])
+def test_target_interpreter_import_async_watch_and_command(box, version):
+    key = "AFTERMESS_TEST_PYTHON" + version.replace(".", "")
+    executable = os.environ.get(key) or shutil.which("python" + version)
+    if not executable:
+        pytest.skip(f"Set {key} to exercise Python {version}")
+    source = """\
+class Ledger:
+    def enter(self, units):
+        return units
+
+async def count():
+    return Ledger().enter(4)
+
+if __name__ == "__main__":
+    import asyncio
+    print(asyncio.run(count()))
+"""
+    file = "7notes/summary.py"
+    stage(box, file, source)
+    old = box.commit("pass\n", "Count units")
+    stage(box, file, source.replace("enter(4)", "enter(9)"))
+    new = box.commit("pass\n", "Adjust count")
+    ctx = context.collect(box.repo, old, new)
+    checks = runner.preflight(box.repo, ctx, python=executable)
+    assert len(checks) == 2 and all(row["ok"] for row in checks), checks
+    (target,) = ctx.targets
+    command = next(e for e in ctx.entries if e.adapter == "cli")
+    watch = {"class": "Ledger", "method": "enter", "parameters": ["units"]}
+    scripts = []
+    for plan in [Plan(target.id, watch=watch), Plan(target.id, adapter="cli", entry=command.id)]:
+        path = box.root / f"{plan.adapter}.py"
+        path.write_bytes(adapters.render(Probe(plan, [], {}), ctx).encode())
+        scripts.append(path)
+    call, cli = runner.run_pair(box.repo, old, new, scripts, python=executable)
+    for pair in (call, cli):
+        assert pair.python_version.startswith(version + ".")
+        assert pair.stable and pair.observed == "changed", pair
+    for side, value in [("old", 4), ("new", 9)]:
+        assert json.loads(getattr(call, side)[0]["stdout"]) == [{"units": value}]
+        assert json.loads(getattr(cli, side)[0]["stdout"])["stdout"] == f"{value}\n"
 
 
 def test_layout_is_per_revision_and_imports_are_checked_once_per_module(box):

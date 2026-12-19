@@ -25,6 +25,12 @@ def _source(ctx, revision, file):
     module = ctx.module(revision, file)
     if not module.name:
         raise ValueError("Missing module name")
+    # Collected module paths are data for importlib, never Python expressions.
+    # Keep the identifier allowlist for hand-built contexts and for attributes.
+    if file in ctx.modules.get(revision, {}):
+        if not all(module.name.split(".")) or any(c in module.name for c in "/\\\0"):
+            raise ValueError("Invalid module path")
+        return {"module": module.name, "file": file}
     for part in module.name.split("."):
         if part == "__main__" and module.packaged and path.name == "__main__.py":
             continue

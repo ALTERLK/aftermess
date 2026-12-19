@@ -65,17 +65,32 @@ def _watch(spec, stack):
     qual = spec["class"] + "." + spec["method"]
     original = sys.getprofile()
 
+    def matches(frame):
+        code = frame.f_code
+        if hasattr(code, "co_qualname"):
+            return code.co_qualname == qual
+        if code.co_name != spec["method"]:
+            return False
+        owner = frame.f_globals.get(spec["class"])
+        if not isinstance(owner, type):
+            return False
+        method = vars(owner).get(spec["method"])
+        if isinstance(method, (staticmethod, classmethod)):
+            method = method.__func__
+        return getattr(method, "__code__", None) is code
+
     def trace(frame, event, arg):
         if (
             event == "call"
-            and frame.f_code.co_qualname == qual
+            and matches(frame)
             and Path(frame.f_code.co_filename).resolve() == module
         ):
             values = {key: frame.f_locals.get(key) for key in spec["parameters"]}
             seen.append(json.loads(json.dumps(values, default=_plain, ensure_ascii=False)))
 
     stack.callback(sys.setprofile, original)
-    stack.callback(threading.setprofile, threading.getprofile())
+    previous = threading.getprofile() if hasattr(threading, "getprofile") else None
+    stack.callback(threading.setprofile, previous)
     threading.setprofile(trace)
     sys.setprofile(trace)
     return seen

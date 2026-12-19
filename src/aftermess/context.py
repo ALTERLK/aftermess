@@ -8,17 +8,35 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 
 from . import boundaries, entrypoints, replay, resources
-from ._git import git, repository, resolve_commit
+from ._git import git, project_sources, repository, resolve_commit
 from .schema import CallSite, Context, Definition, Module, Target
 
 
 def _files(repo: Path, revision: str) -> dict[str, str]:
     files = {}
     for row in git(repo, "ls-tree", "-rz", revision).split(b"\0"):
-        if row.startswith(b"100") and row.endswith(b".py"):
+        if row.startswith(b"100") and (row.endswith(b".py") or row.lower().endswith(b"pyvenv.cfg")):
             info, path = row.split(b"\t", 1)
             files[path.decode("utf-8", "surrogateescape")] = info.split()[2].decode()
     return files
+
+
+def _diff(repo: Path, old: str, new: str, paths: set[str]) -> str:
+    """Limit the patch to indexed paths, including changes with literal wildcard names."""
+    options = "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv"
+    chunks = []
+    batch = []
+    size = 0
+    for path in sorted(paths):
+        # Keep path arguments below the Windows command line limit.
+        if batch and size + len(path) > 12000:
+            chunks.append(git(repo, *options, old, new, "--", *batch))
+            batch, size = [], 0
+        batch.append(path)
+        size += len(path) + 3
+    if batch:
+        chunks.append(git(repo, *options, old, new, "--", *batch))
+    return b"".join(chunks).decode("utf-8", "replace")
 
 
 def _sources(repo: Path, objects: set[str]) -> dict[str, bytes]:
@@ -289,8 +307,12 @@ def collect(repo: Path, old: str, new: str) -> Context:
     """
     repo = repository(repo)
     old, new = resolve_commit(repo, old), resolve_commit(repo, new)
-    diff = git(repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", old, new, "--", "*.py")
     before, after = _files(repo, old), _files(repo, new)
+    # An environment marker added on just one side must not create phantom deletions.
+    selected = project_sources(before.keys() | after.keys())
+    before = {f: sha for f, sha in before.items() if f in selected}
+    after = {f: sha for f, sha in after.items() if f in selected}
+    patch = _diff(repo, old, new, {p for p in selected if before.get(p) != after.get(p)})
     sources = _sources(repo, set(before.values()) | set(after.values()))
     indexes = {}
     skipped = set()
@@ -345,7 +367,6 @@ def collect(repo: Path, old: str, new: str) -> Context:
         replace(t, constants=_constants(current[t.new.file], t.new)) if t.new else t
         for t in targets
     ]
-    patch = diff.decode("utf-8", "replace")
     records, bounds = boundaries.scan(
         patch, targets, previous, {f: tree for f, tree in current.items() if not _is_test(f)}
     )

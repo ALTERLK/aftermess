@@ -6,9 +6,10 @@ import importlib.util
 import inspect
 import json
 import os
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryFile
+from types import SimpleNamespace
 
 
 def _import_target(name, file):
@@ -66,6 +67,31 @@ def _load(binding, receiver):
     return getattr(obj, leaf)
 
 
+@contextmanager
+def _event_loop():
+    """Keep a single loop across calls and cleanup, including on 3.9 and 3.10."""
+    if hasattr(asyncio, "Runner"):
+        with asyncio.Runner() as runner:
+            yield runner
+        return
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        yield SimpleNamespace(run=loop.run_until_complete)
+    finally:
+        try:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.run_until_complete(loop.shutdown_default_executor())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
+
+
 def main(data, install, scene, watch, plain, materialize, dispatch, client, command, resolve):
     config = json.loads(data)
     binding = config["bindings"][os.environ["AFTERMESS_REVISION"]]
@@ -77,7 +103,7 @@ def main(data, install, scene, watch, plain, materialize, dispatch, client, comm
     capture = observe != "stdout" or adapter in ("http", "cli") or config["watch"]
     with ExitStack() as stack:
         os.environ.update(config["env"])
-        loop = stack.enter_context(asyncio.Runner())
+        loop = stack.enter_context(_event_loop())
         if capture:
             stream = stack.enter_context(TemporaryFile("w+", encoding="utf-8"))
             stack.enter_context(redirect_stdout(stream))
