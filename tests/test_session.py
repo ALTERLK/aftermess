@@ -132,7 +132,10 @@ def test_temp_directory_behind_symlink(tmp_path):
     real = tmp_path / "private-var"
     real.mkdir()
     link = tmp_path / "var"
-    link.symlink_to(real, target_is_directory=True)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"symlinks unavailable: {error}")
     with runner._run_directory(link, "old-") as tree:
         (tree / "mod.py").write_text("X = 1\n", encoding="utf-8")
         assert source.read(tree, "mod.py") == "X = 1\n"
