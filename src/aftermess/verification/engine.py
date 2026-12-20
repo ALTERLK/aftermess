@@ -85,7 +85,10 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
 
         result = execute(new)
         row["attempts"].append({"source": test.source, "new": result})
-        if result["status"] not in ("passed", "failed"):
+        if planning.failed_precondition(test, result):
+            row["reason"] = "测试自身问题"
+            row["attempts"][-1]["error"] = "前置断言失败，尚未执行承诺行为"
+        elif result["status"] not in ("passed", "failed"):
             row["reason"] = "测试超时" if result["timeout"] else "测试自身问题"
         elif not decision.reached(result, path):
             row["reason"] = "没有执行到改动"
@@ -93,7 +96,7 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
             break
         prompt["feedback"] = {
             "source": test.source,
-            "error": row["reason"],
+            "error": row["attempts"][-1].get("error", row["reason"]),
             "result": _summary(result),
         }
     else:

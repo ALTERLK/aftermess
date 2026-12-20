@@ -214,3 +214,28 @@ def test_four_misses_stop_repairing(box, offline):
 def test_incompatible_modes_are_explicit(other, capsys):
     assert cli.main(["audit", ".", "a", "b", "msg", "--engine", "tests", other]) == 1
     assert "tests engine" in capsys.readouterr().err
+
+
+def test_setup_failure_is_repaired_before_comparing(box, offline):
+    a, b = setup_repo(box)
+    plan = {"claims": [{"quote": QUOTE, "core": CENTRE}]}
+    bad = {
+        "source": (
+            "from sample import valid\n"
+            "def test_field():\n"
+            "    prepared = valid('bad')\n"
+            f"    # precondition: {QUOTE}\n"
+            "    assert prepared\n"
+            f"    assert valid(' 12 ')  # behavior: {QUOTE}\n"
+        )
+    }
+    opts = offline(plan, bad, example(" 12 "))
+    result = engine.audit(box.repo, a, b, QUOTE, **opts)
+    (row,) = result["diagnostics"]["tests"]
+    assert row["repairs"] == 1 and len(row["attempts"]) == 2
+    assert row["attempts"][0]["new"]["blocks"]
+    assert "前置断言" in row["attempts"][0]["error"]
+    assert row["new"]["status"] == "passed" and row["old"]["status"] == "failed"
+    assert result["status"] == "已检查无卡" and not result["cards"]
+    prompt = json.loads(opts["provider"].call_args.args[-1]["messages"][-1]["content"])
+    assert "前置断言" in prompt["feedback"]["error"]

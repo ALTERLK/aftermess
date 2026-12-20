@@ -319,3 +319,20 @@ def test_offline_miss_does_not_charge(offline):
     with pytest.raises(model.CacheMiss):
         meter.ask("hypotheses", {})
     assert meter.summary()["calls"] == 0 and meter.spent == 0
+
+
+def test_prerequisites_are_separate_from_direct_checks():
+    later = f"    item.advance()\n    assert item.done  # {QUOTE}\n"
+    initial = f"    assert item.ready  # {QUOTE}\n"
+    parsed = parse(initial + later)
+    assert parsed.preconditions == (2,) and parsed.assertions == (4,)
+    event = {"exception": "AssertionError", "frames": [{"file": parsed.path, "line": 2}]}
+    assert planning.failed_precondition(parsed, event)
+    event["frames"][-1]["file"] = "label.py"
+    assert not planning.failed_precondition(parsed, event)
+    # Multiple independent behavior checks can share a test.
+    explicit = parse(f"    assert item.ready  # behavior: {QUOTE}\n" + later)
+    assert explicit.preconditions == ()
+    assert parse(initial + f"    assert item.done  # {QUOTE}\n").preconditions == ()
+    with pytest.raises(ValueError, match="承诺行为"):
+        parse(f"    assert item.ready  # precondition: {QUOTE}\n")

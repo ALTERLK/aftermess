@@ -91,10 +91,49 @@ class TestFile:
     source: str
     stubs: tuple[str, ...]
     assertions: tuple[int, ...]
+    preconditions: tuple[int, ...] = ()
 
     @property
     def node(self):
         return f"{self.path}::{self.name}"
+
+
+def _state_checks(function):
+    """Recognize unmarked state checks before a later action on the same object."""
+
+    def reads(expr):
+        return {
+            obj.value.id
+            for obj in ast.walk(expr)
+            if isinstance(obj, ast.Attribute) and isinstance(obj.value, ast.Name)
+        }
+
+    # Look only in a single, straight-line block. Reading an attribute is not
+    # evidence that a later operation on its owner was exercised.
+    checks = set()
+    actions = set()
+    for stmt in reversed(function.body):
+        if isinstance(stmt, ast.Assert):
+            names = reads(stmt.test)
+            if names & actions and not any(isinstance(n, ast.Call) for n in ast.walk(stmt.test)):
+                yield stmt.lineno
+            checks.update(names)
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Call, ast.Await)):
+            actions.update(reads(stmt.value) & checks)
+        else:
+            checks.clear()
+            actions.clear()
+
+
+def failed_precondition(test, run):
+    """Only a failure in the generated assertion itself is a setup failure."""
+    frames = run.get("frames") or []
+    return bool(
+        run.get("exception") == "AssertionError"
+        and frames
+        and frames[-1]["file"] == test.path
+        and frames[-1]["line"] in test.preconditions
+    )
 
 
 def parse_test(answer, hypothesis, directory, protected=()):
@@ -116,21 +155,33 @@ def parse_test(answer, hypothesis, directory, protected=()):
         for token in tokenize.generate_tokens(io.StringIO(text).readline)
         if token.type == tokenize.COMMENT
     }
-    assertions = []
+    assertions, preconditions = [], []
+    initial = set(_state_checks(tests[0]))
+    lines = text.splitlines()
     quote = " ".join(hypothesis["quote"].split())
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assert):
             continue
-        if not any(
-            quote in " ".join(comments.get(n, "").split())
-            for n in range(node.lineno - 1, node.end_lineno + 1)
-        ):
+        start = node.lineno
+        if start > 1 and lines[start - 2].lstrip().startswith("#"):
+            start -= 1
+        notes = [
+            comments[n].lstrip("# ").strip()
+            for n in range(start, node.end_lineno + 1)
+            if n in comments
+        ]
+        if not any(quote in " ".join(note.split()) for note in notes):
             raise ValueError(f"第 {node.lineno} 行断言旁缺少说明原句")
         if not any(isinstance(n, ast.Name) for n in ast.walk(node.test)):
             raise ValueError("断言必须检查实际行为")
         if tests[0].lineno <= node.lineno <= tests[0].end_lineno:
-            assertions.extend(range(node.lineno, node.end_lineno + 1))
+            marked = any(note.lower().startswith("precondition:") for note in notes)
+            direct = any(note.lower().startswith("behavior:") for note in notes)
+            setup = marked or (node.lineno in initial and not direct)
+            (preconditions if setup else assertions).extend(range(node.lineno, node.end_lineno + 1))
     if not assertions:
-        raise ValueError("测试函数中缺少断言")
+        raise ValueError("测试函数中缺少断言，至少需要一条对承诺行为的断言")
     path = PurePosixPath(directory) / f"test_aftermess_{hypothesis['id']}.py"
-    return TestFile(path.as_posix(), tests[0].name, text, tuple(stubs), tuple(assertions))
+    return TestFile(
+        path.as_posix(), tests[0].name, text, tuple(stubs), tuple(assertions), tuple(preconditions)
+    )
