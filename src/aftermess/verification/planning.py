@@ -82,6 +82,35 @@ def _contrast(core, gap, quote):
     return {"cue": cue, "dimension": dimension, "core_input": before, "input": after}
 
 
+def expand_compact(answer):
+    """Restore the common validation schema without inventing inputs or quotes."""
+    claims = answer.get("claims")
+    if not isinstance(claims, list):
+        raise ValueError("缺少修复承诺列表")
+
+    def scene(entry, file):
+        return {
+            "file": file,
+            "input": entry.get("input"),
+            "scenario": entry.get("input"),
+            "expected": entry.get("expected"),
+        }
+
+    expanded = []
+    for claim in claims:
+        if not isinstance(claim, dict):
+            raise ValueError("紧凑承诺格式错误")
+        file = claim.get("file")
+        gap = claim.get("gap")
+        gaps = []
+        if isinstance(gap, dict):
+            gaps.append(
+                {**scene(gap, file), "cue": gap.get("cue"), "dimension": gap.get("dimension")}
+            )
+        expanded.append({"quote": claim.get("quote"), "core": scene(claim, file), "gaps": gaps})
+    return {"claims": expanded}
+
+
 def hypotheses(answer, explanation, targets, issues):
     claims = answer.get("claims")
     if not isinstance(claims, list):

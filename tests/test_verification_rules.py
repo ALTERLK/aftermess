@@ -456,3 +456,20 @@ def test_reservation_excludes_unconfirmed_estimates_and_prefers_same_stage():
         ]
         == 128
     )
+
+
+def test_compact_plans_use_the_same_grounding_and_input_checks():
+    short = {
+        "file": "label.py",
+        "quote": QUOTE,
+        "input": "value",
+        "expected": "one line",
+        "gap": {"cue": "labels", "dimension": "lines", "input": "value", "expected": "one line"},
+    }
+    answer = planning.expand_compact({"claims": [short, {**short, "quote": "NOT in explanation"}]})
+    issues = []
+    (core,) = planning.hypotheses(answer, QUOTE, {"label.py"}, issues)
+    assert core["kind"] == "core" and [i["stage"] for i in issues] == ["contrast", "quote"]
+    assert planning.expand_compact({"claims": []}) == {"claims": []}
+    with pytest.raises(ValueError):
+        planning.expand_compact({"claims": [None]})

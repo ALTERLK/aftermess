@@ -259,3 +259,51 @@ def test_offline_interception_cannot_supply_a_control_or_a_card(box, offline, st
     assert log["unassessable"] == ["p001"]
     assert log["tests"][0]["new"]["offline_blocked"]
     assert log["comparable_count"] == 0 and result["usage"]["calls"] == 2
+
+
+def test_truncated_plan_gets_one_compact_retry_then_reuses_it(offline):
+    compact = {
+        "claims": [
+            {
+                "quote": QUOTE,
+                "file": "sample.py",
+                "input": " 5 ",
+                "expected": "accepted",
+                "gap": {
+                    "cue": "whitespace",
+                    "dimension": "padding",
+                    "input": "\\t5",
+                    "expected": "accepted",
+                },
+            }
+        ]
+    }
+    opts = offline({}, compact)
+    first, second = list(opts["provider"].side_effect)
+    first["choices"][0] = {"finish_reason": "length", "message": {"content": "{bad"}}
+    opts["provider"].side_effect = [first, second]
+    meter = engine.Requests(engine.budget.Schedule().deadline, opts["provider"], opts["cache_dir"])
+    issues = []
+    answer = engine._plan(meter, {"explanation": QUOTE}, issues)
+    core, gap = engine.planning.hypotheses(answer, QUOTE, {"sample.py"}, [])
+    assert core["input"] == " 5 " and gap["input"] != core["input"]
+    assert issues[0]["stage"] == "hypotheses"
+    assert engine._plan(meter, {"explanation": QUOTE}, []) == answer
+    assert [r["stage"] for r in meter.log] == ["hypotheses", "hypotheses_compact"]
+    assert meter.hits == 1 and opts["provider"].call_count == 2
+
+
+def test_compact_fallback_does_not_loop_or_retry_invalid_json(offline):
+    for reason, count in (("length", 2), ("stop", 1)):
+        opts = offline()
+        opts["provider"].side_effect = None
+        opts["provider"].return_value = {
+            "choices": [{"finish_reason": reason, "message": {"content": "{"}}]
+        }
+        meter = engine.Requests(
+            engine.budget.Schedule().deadline, opts["provider"], opts["cache_dir"]
+        )
+        with pytest.raises(ValueError):
+            engine._plan(meter, {"explanation": QUOTE}, [])
+        assert opts["provider"].call_count == count
+        assert not list(opts["cache_dir"].glob("*.json"))

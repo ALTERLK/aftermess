@@ -129,9 +129,25 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
         )
 
 
+def _plan(requests, inputs, issues):
+    # A truncated reply is never cached. Reuse its complete replacement directly.
+    stage = "hypotheses_compact"
+    try:
+        compact = requests.ask(stage, inputs, cache_only=True)
+    except model.CacheMiss:
+        try:
+            return requests.ask("hypotheses", inputs)
+        except model.TruncatedResponse:
+            issues.append({"stage": "hypotheses", "error": "回复达到输出上限，改用紧凑格式"})
+            compact = requests.ask(stage, inputs)
+    else:
+        issues.append({"stage": stage, "cached": True})
+    return planning.expand_compact(compact)
+
+
 def _verify(ctx, pair, inputs, requests, log, timings):
     with _stage(timings, "hypotheses"):
-        raw = requests.ask("hypotheses", inputs)
+        raw = _plan(requests, inputs, log["issues"])
         proposed = planning.hypotheses(
             raw, inputs["explanation"], pair[1].revision.targets, log["issues"]
         )

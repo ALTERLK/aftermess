@@ -29,6 +29,10 @@ _NAMES = {"AFTERMESS_BASE_URL", "AFTERMESS_MODEL", "AFTERMESS_API_KEY"}
 _defaults: ContextVar[dict[str, str] | None] = ContextVar("defaults", default=None)
 
 
+class TruncatedResponse(ValueError):
+    """The service ended a reply at its output limit."""
+
+
 class CacheMiss(LookupError):
     """An offline provider has no recorded response for this exact input."""
 
@@ -167,6 +171,7 @@ def request_json(
     provider: Provider | None = None,
     cache_dir: Path = DEFAULT_CACHE_DIR,
     max_tokens: int | None = None,
+    cache_only: bool = False,
 ) -> dict:
     """Return a JSON object. An injected provider accepts endpoint, key and request body.
 
@@ -203,15 +208,17 @@ def request_json(
     except (FileNotFoundError, ValueError):
         pass
 
+    if cache_only:
+        raise CacheMiss("No complete response for this request")
     send = _send if provider is None else provider
     raw = send(endpoint, _setting("AFTERMESS_API_KEY"), body)
     try:
         choice = raw["choices"][0]
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            raise TruncatedResponse("Truncated provider response")
         content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
         raise ValueError("Missing provider response content") from None
-    if choice.get("finish_reason") == "length":
-        raise ValueError("Truncated provider response")
     result = _decode(content)
     _store(path, result)
     return result

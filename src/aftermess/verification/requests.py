@@ -93,7 +93,7 @@ class Requests:
             del entry["reserved_usd"]
         return raw
 
-    def ask(self, stage, payload, limit=4096):
+    def ask(self, stage, payload, limit=4096, *, cache_only=False):
         if not budget.remaining(self.deadline):
             raise budget.Exhausted
         self.stage = stage
@@ -110,6 +110,7 @@ class Requests:
             provider=send,
             cache_dir=self.cache_dir,
             max_tokens=limit,
+            cache_only=cache_only,
         )
         self.hits += len(self.log) == count
         return answer
