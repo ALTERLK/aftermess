@@ -34,6 +34,10 @@ The offline demo uses a synthetic repository and illustrative model replies.
 3. 在改前、改后两版手工核实预测。另记看过差异后补充的观察，核对两版原始输出后确定并锁定标准答案。
 4. 固定代码、提示词和阈值。每组的正式成绩只取对应冻结版的一次运行。审查输入不包含预测、手工观察或标准答案。后续用于开发的结果与首次成绩分开。
 
+## 核对清单（实验中）
+
+`v3` 分支把 Aftermess 改成编程 agent 的一个技能：agent 用自己的额度写测试，Aftermess 在两版里运行并整理出核对清单，不再输出"没修到"这类结论。安装和用法见 [docs/plugin.md](docs/plugin.md)。这一模式尚未通过事先登记的验证，上面的负结果仍然成立。
+
 ## 安装与合成演示
 
 需要 Git、uv 和 Python 3.12 或更新版本。在仓库根目录用 PowerShell 7.1 及以上版本或 Bash 安装依赖。安装完成后，演示可以完全离线运行。

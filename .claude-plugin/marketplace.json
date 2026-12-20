@@ -1,0 +1,11 @@
+{
+  "name": "aftermess",
+  "owner": { "name": "lk", "url": "https://github.com/ALTERLK" },
+  "plugins": [
+    {
+      "name": "aftermess",
+      "source": "./",
+      "description": "Checks a finished Python change against its explanation and lists where claim and behavior differ."
+    }
+  ]
+}

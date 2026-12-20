@@ -2,6 +2,7 @@
 .worktrees/
 # Local state and editor settings
 /.*/
+!/.claude-plugin/
 .*-cache/
 .*_cache/
 *.local.*

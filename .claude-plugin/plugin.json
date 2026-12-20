@@ -1,0 +1,10 @@
+{
+  "name": "aftermess",
+  "displayName": "Aftermess",
+  "version": "0.3.0",
+  "description": "Checks a finished Python change against its explanation and lists where claim and behavior differ.",
+  "author": { "name": "lk", "url": "https://github.com/ALTERLK" },
+  "homepage": "https://github.com/ALTERLK/aftermess",
+  "repository": "https://github.com/ALTERLK/aftermess",
+  "keywords": ["code-review", "testing", "python"]
+}
