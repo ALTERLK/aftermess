@@ -140,7 +140,9 @@ def stop_process(proc: subprocess.Popen) -> None:
 def _run_directory(parent: Path | None, prefix: str | None = None):
     folder = TemporaryDirectory(dir=parent, prefix=prefix)
     try:
-        yield Path(folder.name)
+        # macOS hands out /var/... temp paths that resolve to /private/var/...; containment
+        # checks compare resolved paths, so the directory itself is resolved once here.
+        yield Path(folder.name).resolve()
     finally:
         # Windows may keep the working directory open briefly after a process tree exits.
         for delay in (0.05, 0.1, 0.2, 0.4, 0.8):

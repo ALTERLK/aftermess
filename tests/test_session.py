@@ -123,3 +123,16 @@ def test_snapshot_keeps_head_and_index(toy):
     assert git(repo, "rev-parse", f"{commit}^").stdout.strip() == head
     assert git(repo, "show", f"{commit}:pkg/extra.py").stdout == b"VALUE = 1\n"
     assert git(repo, "show", f"{commit}:pkg/text.py").stdout == b"def slug(title):\n    return title\n"
+
+
+def test_temp_directory_behind_symlink(tmp_path):
+    from aftermess import runner
+    from aftermess.verification import source
+
+    real = tmp_path / "private-var"
+    real.mkdir()
+    link = tmp_path / "var"
+    link.symlink_to(real, target_is_directory=True)
+    with runner._run_directory(link, "old-") as tree:
+        (tree / "mod.py").write_text("X = 1\n", encoding="utf-8")
+        assert source.read(tree, "mod.py") == "X = 1\n"
