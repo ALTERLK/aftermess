@@ -116,18 +116,17 @@ def _priority(item: dict) -> int:
 
 
 def _spread(items: list[dict]) -> list[dict]:
-    """Strongest first, then rotate across explanation sentences so one claim cannot fill the top."""
-    ordered = sorted(items, key=lambda i: (_priority(i), i["rank"], i["_order"]))
+    """Take each explanation sentence's strongest item in turn, so one claim cannot fill the top.
+
+    Every round gives each sentence at most one slot; inside a round the stronger items go first.
+    """
+    key = lambda i: (_priority(i), i["rank"], i["_order"])  # noqa: E731
     queues: dict[str, list[dict]] = {}
-    for item in ordered:
+    for item in sorted(items, key=key):
         queues.setdefault(item["claim"], []).append(item)
     result = []
     while any(queues.values()):
-        best = min(_priority(q[0]) for q in queues.values() if q)
-        for claim in list(queues):
-            queue = queues[claim]
-            if queue and _priority(queue[0]) == best:
-                result.append(queue.pop(0))
+        result.extend(sorted((q.pop(0) for q in queues.values() if q), key=key))
     return result
 
 

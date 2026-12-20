@@ -46,7 +46,7 @@ def test_groups_and_strength_order():
         row("p006", "Claim three.", FAIL_A, FAIL_B, reason="测试自身问题"),
     ]
     built = checklist.build(result(rows), top=3)
-    assert [i["id"] for i in built["top"]] == ["p003", "p004", "p001"]
+    assert [i["id"] for i in built["top"]] == ["p003", "p001", "p004"]
     assert built["top"][0]["strength"] == "改动后不再成立"
     assert built["counts"] == {"与说法不符": 3, "按说法生效": 1, "两版都符合": 1, "未采用": 1}
     assert [t["id"] for t in built["regression_tests"]] == ["p002"]
@@ -84,6 +84,15 @@ def test_write_tests_and_cli(tmp_path, capsys):
     ]
     assert main(["checklist", str(path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["counts"]["与说法不符"] == 1
+
+
+def test_second_item_of_a_claim_waits_for_other_claims():
+    rows = [
+        row("p001", "Cut claim.", FAIL_A, FAIL_A),  # head-on check, unchanged
+        row("p002", "Cut claim.", FAIL_A, FAIL_A),  # another head-on check of the same sentence
+        row("p003", "Collapse claim.", FAIL_A, FAIL_B, kind="gap"),  # variant of another sentence
+    ]
+    assert [i["id"] for i in checklist.build(result(rows), top=2)["top"]] == ["p001", "p003"]
 
 
 def test_head_on_check_before_variants():
