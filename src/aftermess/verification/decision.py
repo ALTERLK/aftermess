@@ -2,6 +2,7 @@
 
 from .. import cards
 from ..normalize import failure_signature
+from . import interfaces
 from ._worker import has_block_message
 
 BLOCKED = "无法评估：离线保护拦截"
@@ -55,10 +56,15 @@ def reached(result, path):
     )
 
 
-def mark_absence(old, new, path, before, after):
+def mark_absence(old, new, path, before, after, test=None):
     """Recognize a missing target only when the new run actually entered it."""
     missing = old.get("missing")
-    if not missing or old["status"] not in ("invalid", "failed"):
+    if old["status"] not in ("invalid", "failed") or offline_blocked(old):
+        return
+    if not missing:
+        interface = interfaces.match(old, new, path, before, after, test)
+        if interface:
+            old.update(status="不存在", absent_target=interface, absent_interface=True)
         return
     module = after.modules[path]
     entered = new.get("entered", {}).get(path, ())
@@ -145,6 +151,8 @@ def qualify(row, controls, additions=None):
             if environment_failure(new) or not new.get("project_error"):
                 return "新增目标未在项目代码中失败"
             if added != old["absent_target"]:
+                if old.get("absent_interface") or control["old"].get("absent_interface"):
+                    return "缺少同一新增接口的通过对照"
                 if not _shared_entry(control, row, additions):
                     return "缺少同一新增目标的通过对照"
                 row["control_target"] = row["target"]
@@ -173,11 +181,21 @@ def candidates(rows, additions=None):
             and not environment_failure(r["old"])
         )
     }
+    interfaces_by_claim = {
+        (r["hypothesis"]["claim"], r["old"]["absent_target"]): r
+        for r in rows
+        if r["hypothesis"]["kind"] == "core"
+        and comparable(r)
+        and r["new"]["status"] == "passed"
+        and r["old"].get("absent_interface")
+    }
     pending = []
     for row in rows:
         if "old" not in row:
             continue
-        reason = qualify(row, controls, additions)
+        claim = row["hypothesis"]["claim"]
+        match = interfaces_by_claim.get((claim, row["old"].get("absent_target")))
+        reason = qualify(row, {claim: match} if match else controls, additions)
         if reason:
             row["reason"] = reason
         else:

@@ -110,7 +110,7 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
     if decision.intercepted(row):
         row.update(stable=None, reason=decision.BLOCKED)
         return
-    decision.mark_absence(row["old"], result, path, old.revision, new.revision)
+    decision.mark_absence(row["old"], result, path, old.revision, new.revision, test)
     frames = result.get("frames") or [{}]
     row["assertion"] = (
         result.get("exception") == "AssertionError"

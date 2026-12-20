@@ -126,6 +126,19 @@ class Observer:
     def trace(self, frame, event, arg):
         if event != "call":
             return
+        if frame.f_code.co_name == "error" and frame.f_globals.get("__name__") == "argparse":
+            message = frame.f_locals.get("message")
+            if type(message) is str and message.startswith("unrecognized arguments: "):
+                for token in message.split()[2:]:
+                    if token.startswith("-"):
+                        self.data.setdefault("rejected_options", []).append(token.split("=", 1)[0])
+        if (
+            frame.f_code.co_name == "__init__"
+            and frame.f_globals.get("__name__") == "click.exceptions"
+        ):
+            option = frame.f_locals.get("option_name")
+            if type(option) is str and type(frame.f_locals.get("self")).__name__ == "NoSuchOption":
+                self.data.setdefault("rejected_options", []).append(option)
         file = self.location(frame.f_code.co_filename)
         if file not in self.lines:
             return

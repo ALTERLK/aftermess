@@ -6,12 +6,13 @@ import re
 import tokenize
 import tomllib
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .. import context
 from .._git import git
 from ..schema import Context
+from .interfaces import Declaration, declarations
 
 _HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
 
@@ -62,6 +63,7 @@ class Revision:
     related: tuple[str, ...]
     symbols: dict[str, dict[str, int]]
     protected: frozenset[str]
+    interfaces: dict[str, dict[tuple[str, str, str], Declaration]] = field(default_factory=dict)
 
     @property
     def targets(self):
@@ -72,6 +74,7 @@ def _symbols(tree, modules, edits):
     """Index definitions in changed files, including the owners of changed methods."""
     protected = set()
     symbols = {}
+    contracts = {}
 
     def visit(nodes, prefix, file):
         for node in nodes:
@@ -92,8 +95,9 @@ def _symbols(tree, modules, edits):
             module = ast.parse(read(tree, file))
         except SyntaxError:
             continue
+        contracts[file] = declarations(module)
         visit(module.body, modules[file], file)
-    return symbols, frozenset(protected)
+    return symbols, frozenset(protected), contracts
 
 
 def added_functions(ctx: Context, revision: Revision) -> dict[str, tuple[str, int]]:
@@ -167,8 +171,8 @@ def revisions(repo: Path, ctx: Context, trees: list[Path]) -> tuple[Revision, Re
     def build(i, sha):
         names = {Path(f).stem for f in edits[i]} - {"__init__"}
         related = _rank(trees[i], modules[i], symbols, names, known)
-        definitions, protected = _symbols(trees[i], modules[i], edits[i])
-        return Revision(sha, modules[i], edits[i], related, definitions, protected)
+        definitions, protected, contracts = _symbols(trees[i], modules[i], edits[i])
+        return Revision(sha, modules[i], edits[i], related, definitions, protected, contracts)
 
     return build(0, ctx.old), build(1, ctx.new)
 

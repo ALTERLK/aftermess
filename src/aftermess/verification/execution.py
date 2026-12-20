@@ -29,6 +29,7 @@ def _details(directory: Path) -> dict:
         if extra.get("offline_blocked"):
             data["offline_blocked"] = True
         data["imports"].update(extra["imports"])
+        data.setdefault("rejected_options", []).extend(extra.get("rejected_options", ()))
         for field in ("lines", "entered"):
             for file, lines in extra.get(field, {}).items():
                 data[field][file] = sorted(set(lines) | set(data[field].get(file, [])))
@@ -82,6 +83,8 @@ def _observe(run, data, revision, generated):
         "stubs": data.get("stubs", {}),
         "exit_code": data.get("returncode", run["exit_code"]),
     }
+    if data.get("rejected_options"):
+        result["rejected_options"] = sorted(set(data["rejected_options"]))
     if data.get("offline_blocked") or offline_blocked(result):
         result.update(status="invalid", offline_blocked=True)
         result["tail"] = result["tail"] or BLOCKED
