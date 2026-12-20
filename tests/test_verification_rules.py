@@ -249,6 +249,33 @@ def test_added_target_requires_matching_control_and_a_real_project_failure():
     assert not decision.candidates([main, gap])
 
 
+def test_shared_class_body_or_unrelated_frame_is_not_a_call_control():
+    core, gap = row("first"), row("second", gap=True)
+    core["new"] = observed(None)
+    for case, helper in ((core, "Left"), (gap, "Right")):
+        case["hypothesis"]["file"] = "label.py"
+        case["old"].update(status="不存在", absent_target=f"label.{helper}")
+    gap["new"].update(
+        project_error=True,
+        frames=[{"file": "label.py", "function": "label"}],
+        entered={"label.py": [1, 4, 8]},
+    )
+    # The passing run executed both class declarations but never called the function.
+    core["new"]["entered"] = {"label.py": [1, 4]}
+    entries = {"label.py:label": ("label.py", 8)}
+    assert decision.candidates([core, gap], entries) == []
+    core["new"]["entered"]["label.py"].append(8)
+    gap["new"]["frames"][0]["function"] = "unrelated"
+    assert decision.candidates([core, gap], entries) == []
+    gap["new"]["frames"][0]["function"] = "label"
+    # A matching signature alone cannot substitute for a repeated call.
+    assert decision.candidates([core, gap], entries) == []
+    gap["repeats"] = [gap["new"], gap["new"]]
+    assert decision.candidates([core, gap], entries) == [gap]
+    gap["old"] = observed("ImportError")
+    assert decision.candidates([core, gap], entries) == []
+
+
 def test_unstable_unreviewed_and_same_origin():
     rows = [row(str(i)) for i in range(6)]
     rows[0]["stable"] = False

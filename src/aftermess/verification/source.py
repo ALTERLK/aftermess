@@ -96,6 +96,20 @@ def _symbols(tree, modules, edits):
     return symbols, frozenset(protected)
 
 
+def added_functions(ctx: Context, revision: Revision) -> dict[str, tuple[str, int]]:
+    """Map new callables to trace entry lines, which include leading decorators."""
+    entries = {}
+    for target in ctx.targets:
+        if target.old or not target.new or target.record:
+            continue
+        path = target.new.file
+        name = f"{revision.modules[path]}.{target.function}"
+        line = revision.symbols.get(path, {}).get(name)
+        if line is not None:
+            entries[f"{path}:{target.function}"] = (path, line)
+    return entries
+
+
 def _rank(tree, files, symbols, names, known):
     scores = []
     for path in files:

@@ -137,7 +137,7 @@ def _verify(ctx, pair, inputs, requests, log, timings):
             row["reason"] = "缺少测试回复缓存"
         except ValueError as exc:
             row["reason"] = str(exc)
-    pending = decision.candidates(log["tests"])
+    pending = decision.candidates(log["tests"], source.added_functions(ctx, pair[1].revision))
     if not pending:
         return []
     controls = {r["hypothesis"]["id"]: r.get("test") for r in log["tests"]}

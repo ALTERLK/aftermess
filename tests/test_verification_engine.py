@@ -143,6 +143,48 @@ def test_new_target_can_supply_a_control(box, offline, original, definition, set
     assert card["new"]["exception"] == "ZeroDivisionError"
 
 
+def test_auxiliary_import_order_does_not_hide_a_shared_new_call(box, offline):
+    a = box.commit("WIDTH = 8\n", "Initial constants")
+    b = box.commit(
+        """class Spaces:
+    padding = ' '
+
+class Tabs:
+    padding = '\\t'
+
+def expose(fn):
+    return fn
+
+@expose
+def valid(value):
+    if not value.strip(' ').isdecimal():
+        raise ValueError('invalid number')
+    return True
+""",
+        "Validate padded fields",
+    )
+
+    def run(helper):
+        return {
+            "source": (
+                f"from sample import {helper}, valid\n"
+                "def test_padding():\n"
+                f"    padding = {helper}.padding\n"
+                f"    assert valid(padding + '12' + padding)  # {QUOTE}\n"
+            )
+        }
+
+    result = engine.audit(
+        box.repo, a, b, QUOTE, **offline(PLAN, run("Spaces"), run("Tabs"), yes("p002"))
+    )
+    core, gap = result["diagnostics"]["tests"]
+    assert core["old"]["absent_target"] == "sample.Spaces"
+    assert gap["old"]["absent_target"] == "sample.Tabs"
+    (card,) = result["cards"]
+    assert card["control"] == "p001" and card["control_target"] == "sample.py:valid"
+    assert card["new"]["exception"] == "ValueError"
+
+
 def test_empty_scope_and_unusable_environment_do_not_produce_cards(box, offline):
     a, b = setup_repo(box)
     result = engine.audit(box.repo, a, b, QUOTE, **offline({"claims": []}))

@@ -74,7 +74,27 @@ def _same(left, right):
     return failure_signature(left, "test") == failure_signature(right, "test")
 
 
-def qualify(row, controls):
+def _shared_entry(control, row, additions):
+    """A missing auxiliary import can differ even when both tests call the same target."""
+    target = row["target"]
+    if not additions or target not in additions:
+        return False
+    path, line = additions[target]
+    if any(case["hypothesis"]["file"] != path for case in (control, row)):
+        return False
+    if line not in control["new"].get("entered", {}).get(path, ()):
+        return False
+    name = target.removeprefix(path + ":").rsplit(".", 1)[-1]
+    return all(
+        line in run.get("entered", {}).get(path, ())
+        and any(
+            frame["file"] == path and frame["function"] == name for frame in run.get("frames", ())
+        )
+        for run in (row["new"], *row["repeats"])
+    )
+
+
+def qualify(row, controls, additions=None):
     """Return a reason for exclusion, or an empty string for a reviewable failure."""
     hypothesis = row["hypothesis"]
     new, old = row["new"], row["old"]
@@ -90,10 +110,14 @@ def qualify(row, controls):
         control = controls[hypothesis["claim"]]
         added = control["old"].get("absent_target")
         if added or old.get("absent_target"):
-            if not added or added != old.get("absent_target"):
+            if not added or not old.get("absent_target"):
                 return "缺少同一新增目标的通过对照"
             if environment_failure(new) or not new.get("project_error"):
                 return "新增目标未在项目代码中失败"
+            if added != old["absent_target"]:
+                if not _shared_entry(control, row, additions):
+                    return "缺少同一新增目标的通过对照"
+                row["control_target"] = row["target"]
         row["control"] = control["hypothesis"]["id"]
     elif old["status"] == "不存在":
         return "新增目标缺少通过的核心对照"
@@ -106,7 +130,7 @@ def qualify(row, controls):
     return ""
 
 
-def candidates(rows):
+def candidates(rows, additions=None):
     controls = {
         r["hypothesis"]["claim"]: r
         for r in rows
@@ -123,7 +147,7 @@ def candidates(rows):
     for row in rows:
         if "old" not in row:
             continue
-        reason = qualify(row, controls)
+        reason = qualify(row, controls, additions)
         if reason:
             row["reason"] = reason
         else:
@@ -145,6 +169,7 @@ def _card(row, revisions):
         "input": test,
         "stubs": used,
         "control": row.get("control"),
+        **({"control_target": row["control_target"]} if "control_target" in row else {}),
         "review": row["review"],
         "reproduce": {
             side: {"revision": revision.sha, "command": f"python -m pytest '{node}'"}
