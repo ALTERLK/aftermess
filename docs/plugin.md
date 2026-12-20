@@ -8,7 +8,7 @@ Aftermess 以技能的形式运行在你自己的编程 agent 里。agent 用你
 
 | 平台 | 安装 | 调用 |
 | --- | --- | --- |
-| Claude Code | `/plugin marketplace add ALTERLK/aftermess`，再 `/plugin install aftermess@aftermess` | 改完代码后说"用 aftermess 核对一下"，或输入 `/aftermess:aftermess-review`。插件自带一个全新上下文的审查子 agent。 |
+| Claude Code | `/plugin install aftermess --marketplace ALTERLK/aftermess`（旧版本：先 `/plugin marketplace add ALTERLK/aftermess`，再 `/plugin install aftermess@aftermess`） | 改完代码后说"用 aftermess 核对一下"，或输入 `/aftermess:aftermess-review`。插件自带一个全新上下文的审查子 agent。 |
 | Codex | `python scripts/install_skill.py codex`（复制到 `~/.agents/skills`），或复制到仓库的 `.agents/skills` | 输入 `$aftermess-review`。要独立上下文时用 `codex exec` 新开会话。 |
 | DeepSeek Harness | `python scripts/install_skill.py dsh`（复制到 `~/.dsh/skills`） | 在对话里点名 aftermess-review 技能，或交给子智能体。 |
 
