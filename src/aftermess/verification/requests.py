@@ -1,4 +1,4 @@
-"""Meter only actual requests. Reserve estimated input and maximum output before each try."""
+"""Meter only actual requests. Calibrate the next reservation with receipts from this case."""
 
 import json
 import math
@@ -18,6 +18,37 @@ def _rates():
     return (1.6, 0.032, 6.4) if 9 <= hour < 12 or 14 <= hour < 18 else (0.8, 0.016, 3.2)
 
 
+def reservation(stage, body, history, rates, remaining):
+    """Forecast usage, then limit output to the room left after estimated input."""
+    size = len(json.dumps(body["messages"], ensure_ascii=False).encode())
+    confirmed = [x for x in history if "usd" in x and x.get("message_bytes")]
+    samples = [x for x in confirmed if x["stage"] == stage] or confirmed
+    if samples:
+        # Reuse the measured density for the shared context. Charge only the
+        # unseen tail at byte length so a small reply cannot license a huge prompt.
+        known = min(size, max(x["message_bytes"] for x in samples))
+        density = sum(x["input_tokens"] for x in samples) / sum(x["message_bytes"] for x in samples)
+        inputs = math.ceil(known * density * 1.08) + size - known + 64
+        outputs = math.ceil(1.20 * sum(x["output_tokens"] for x in samples) / len(samples)) + 64
+    else:
+        inputs = math.ceil(size / 2) + 256
+        outputs = 1024
+    outputs = min(outputs, body["max_tokens"])
+    # Do not rely on a future cache discount. Reconcile it once reported.
+    amount = (inputs * rates[0] + outputs * rates[2]) / 1_000_000
+    if amount > remaining:
+        raise Limit
+    ceiling = math.floor((remaining * 1_000_000 - inputs * rates[0]) / rates[2])
+    return {
+        "message_bytes": size,
+        "samples": len(samples),
+        "estimated_input": inputs,
+        "estimated_output": outputs,
+        "max_tokens": min(ceiling, body["max_tokens"]),
+        "forecast_usd": amount,
+    }
+
+
 class Requests:
     def __init__(self, deadline: float, provider: model.Provider | None, cache_dir: Path):
         self.deadline = deadline
@@ -31,13 +62,11 @@ class Requests:
         if not budget.remaining(deadline):
             raise budget.Exhausted
         rates = _rates()
-        # Upper estimate for byte-based tokenization, including chat framing.
-        size = len(json.dumps(body["messages"], ensure_ascii=False).encode()) + 512
-        reserve = (size * rates[0] + body["max_tokens"] * rates[2]) / 1_000_000
-        if self.spent + reserve > 0.50:
-            raise Limit
+        forecast = reservation(self.stage, body, self.log, rates, 0.50 - self.spent)
+        reserve = forecast["forecast_usd"]
+        body = {**body, "max_tokens": forecast["max_tokens"]}
         self.spent += reserve
-        entry = {"stage": self.stage, "rates": rates, "reserved_usd": reserve}
+        entry = {"stage": self.stage, "rates": rates, "reserved_usd": reserve, **forecast}
         self.log.append(entry)
         if self.provider is None:
             raw = model._post(endpoint, key, body, deadline=deadline)

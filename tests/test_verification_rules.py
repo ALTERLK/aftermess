@@ -405,3 +405,54 @@ def test_assertion_quotes_can_wrap_in_adjacent_comments():
     assert item.assertions == (4,)
     with pytest.raises(ValueError, match="说明原句"):
         parse(f"    assert label('x')  # {QUOTE}\n    assert label('y')\n")
+
+
+def test_receipts_calibrate_next_request_but_do_not_anticipate_cache_hits(offline, monkeypatch):
+    monkeypatch.setattr(requests, "_rates", lambda: (1, 0.01, 4))
+    response = next(offline({"source": "done"})["provider"].side_effect)
+    response["usage"] = {
+        "prompt_tokens": 4000,
+        "completion_tokens": 100,
+        "prompt_cache_hit_tokens": 2000,
+    }
+    provider = Mock(return_value=response)
+    meter = requests.Requests(budget.Schedule().deadline, provider, offline()["cache_dir"])
+    common = "x" * 20000
+    meter.ask("write", {"body": common, "sequence": 1})
+    assert meter.spent == pytest.approx(0.00242)
+    meter.spent = 0.490
+    meter.ask("write", {"body": common, "sequence": 2})
+    second = meter.log[-1]
+    assert second["samples"] == 1 and second["forecast_usd"] < 0.010
+    assert 4000 <= second["estimated_input"] < 5000 and 100 <= second["estimated_output"] < 500
+    assert 100 < provider.call_args.args[-1]["max_tokens"] < 4096
+    assert meter.spent == pytest.approx(0.49242)
+    assert meter.summary()["estimated_usd"] == pytest.approx(0.00484)
+    meter.spent = 0.499
+    with pytest.raises(requests.Limit):
+        meter.ask("write", {"body": common, "sequence": 3})
+    assert provider.call_count == 2
+
+
+def test_reservation_excludes_unconfirmed_estimates_and_prefers_same_stage():
+    body = {"messages": ["request" * 400], "max_tokens": 4096}
+    rates = (2, 0.1, 4)
+    first = requests.reservation("write", body, [], rates, 0.5)
+    history = [{**first, "stage": "write", "reserved_usd": 0.01}]
+    assert requests.reservation("write", body, history, rates, 0.5) == first
+    history.append(
+        {**first, "stage": "plan", "input_tokens": 800, "output_tokens": 1400, "usd": 0.01}
+    )
+    cross = requests.reservation("write", body, history, rates, 0.5)
+    assert cross["samples"] == 1 and cross["estimated_output"] > 1400
+    history.append(
+        {**first, "stage": "write", "input_tokens": 770, "output_tokens": 350, "usd": 0.01}
+    )
+    local = requests.reservation("write", body, history, rates, 0.5)
+    assert local["samples"] == 1 and local["estimated_output"] < 600
+    assert (
+        requests.reservation("write", {**body, "max_tokens": 128}, history, rates, 0.5)[
+            "estimated_output"
+        ]
+        == 128
+    )
