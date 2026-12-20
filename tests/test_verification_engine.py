@@ -239,3 +239,23 @@ def test_setup_failure_is_repaired_before_comparing(box, offline):
     assert result["status"] == "已检查无卡" and not result["cards"]
     prompt = json.loads(opts["provider"].call_args.args[-1]["messages"][-1]["content"])
     assert "前置断言" in prompt["feedback"]["error"]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "return {'detail': 'Blocked by local offline run: socket.connect'}",
+        "print('Blocked by local offline run: os.system'); return True",
+        "raise RuntimeError('Blocked by local offline run: socket.bind')",
+    ],
+)
+def test_offline_interception_cannot_supply_a_control_or_a_card(box, offline, statement):
+    a = box.commit(SOURCE, "Initial check")
+    b = box.commit("def valid(text):\n    " + statement + "\n", "Change validation")
+    plan = {"claims": [{"quote": QUOTE, "core": CENTRE}]}
+    result = engine.audit(box.repo, a, b, QUOTE, **offline(plan, example(" 12 ")))
+    assert result["status"] == "无法评估" and not result["cards"]
+    log = result["diagnostics"]
+    assert log["unassessable"] == ["p001"]
+    assert log["tests"][0]["new"]["offline_blocked"]
+    assert log["comparable_count"] == 0 and result["usage"]["calls"] == 2

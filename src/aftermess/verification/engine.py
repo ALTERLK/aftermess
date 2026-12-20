@@ -85,6 +85,8 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
 
         result = execute(new)
         row["attempts"].append({"source": test.source, "new": result})
+        if decision.offline_blocked(result):
+            break
         if planning.failed_precondition(test, result):
             row["reason"] = "测试自身问题"
             row["attempts"][-1]["error"] = "前置断言失败，尚未执行承诺行为"
@@ -105,6 +107,9 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
         new=result, target=_target(ctx, path, result, new.revision.targets), repeats=[], stable=True
     )
     row["old"] = execute(old)
+    if decision.intercepted(row):
+        row.update(stable=None, reason=decision.BLOCKED)
+        return
     decision.mark_absence(row["old"], result, path, old.revision, new.revision)
     frames = result.get("frames") or [{}]
     row["assertion"] = (
@@ -113,7 +118,11 @@ def _exercise(ctx, pair, inputs, directory, row, requests, timings):
         and frames[-1].get("line") in test.assertions
     )
     if result["status"] == "failed":
-        row["repeats"] = [execute(new), execute(new)]
+        for _ in range(2):
+            row["repeats"].append(execute(new))
+            if decision.offline_blocked(row["repeats"][-1]):
+                row.update(stable=None, reason=decision.BLOCKED)
+                return
         trials = [result, *row["repeats"]]
         row["stable"] = bool(cards.failure_key(path, trials, "test")) and all(
             r["status"] == "failed" and decision.reached(r, path) for r in trials
@@ -166,6 +175,7 @@ def _metrics(log):
     tests = log["tests"]
     finished = [row for row in tests if decision.comparable(row)]
     log["comparable_count"] = len(finished)
+    log["unassessable"] = [r["hypothesis"]["id"] for r in tests if decision.intercepted(r)]
     log["repair_counts"] = dict(Counter(str(row["repairs"]) for row in tests))
     covered = {
         tuple(b)
@@ -267,6 +277,8 @@ def audit(
     _metrics(log)
     if log.get("outside_scope"):
         outcome.status, outcome.reason = "超出范围", "说明中没有修复承诺"
+    elif not outcome.status and log["unassessable"] and not log["comparable_count"]:
+        outcome.status, outcome.reason = "无法评估", decision.BLOCKED
     elif not outcome.status:
         outcome.finish(selected, log["comparable_count"])
         if not log["comparable_count"]:

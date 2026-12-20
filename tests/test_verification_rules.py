@@ -336,3 +336,26 @@ def test_prerequisites_are_separate_from_direct_checks():
     assert parse(initial + f"    assert item.done  # {QUOTE}\n").preconditions == ()
     with pytest.raises(ValueError, match="承诺行为"):
         parse(f"    assert item.ready  # precondition: {QUOTE}\n")
+
+
+@pytest.mark.parametrize(
+    "field", ["stdout", "stderr", "exception", "message", "tail", "return", "result", "value"]
+)
+def test_interception_is_not_evidence_in_either_version_or_repetition(field):
+    for side in ("old", "new", "repeated"):
+        item = row("example")
+        run = item["repeats"][-1] if side == "repeated" else item[side]
+        run[field] = "message: Blocked by local offline run: socket.connect"
+        assert decision.environment_failure(run)
+        assert not decision.comparable(item)
+        assert not decision.candidates([item])
+        assert item["reason"] == decision.BLOCKED
+
+
+def test_plain_nested_return_values_and_circular_containers():
+    data = []
+    data.append(data)
+    assert not decision.offline_blocked({"return": data})
+    data.append({"detail": (b"Blocked by local offline run: os.system",)})
+    assert decision.offline_blocked({"return": data})
+    assert not decision.offline_blocked({"stdout": "Operation blocked by user"})

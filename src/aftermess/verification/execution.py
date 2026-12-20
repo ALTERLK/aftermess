@@ -8,7 +8,7 @@ from time import monotonic
 
 from .. import budget, context, runner
 from . import substitutions
-from .decision import environment_failure
+from .decision import BLOCKED, environment_failure, offline_blocked
 from .source import Revision, configuration
 
 
@@ -26,6 +26,8 @@ def _details(directory: Path) -> dict:
             data["errors"].append("Missing command observation")
             continue
         extra = json.loads(child.read_bytes())
+        if extra.get("offline_blocked"):
+            data["offline_blocked"] = True
         data["imports"].update(extra["imports"])
         for field in ("lines", "entered"):
             for file, lines in extra.get(field, {}).items():
@@ -66,7 +68,7 @@ def _observe(run, data, revision, generated):
             or (last.get("file") == generated and error["exception"] == "AssertionError")
         ):
             status = "failed"
-    return {
+    result = {
         **run,
         **error,
         "status": status,
@@ -80,6 +82,10 @@ def _observe(run, data, revision, generated):
         "stubs": data.get("stubs", {}),
         "exit_code": data.get("returncode", run["exit_code"]),
     }
+    if data.get("offline_blocked") or offline_blocked(result):
+        result.update(status="invalid", offline_blocked=True)
+        result["tail"] = result["tail"] or BLOCKED
+    return result
 
 
 @dataclass
@@ -143,7 +149,7 @@ class Checkout:
         result["seconds"] = round(monotonic() - started, 3)
         if collect:
             result.update(items=data.get("items", []), config=data.get("config", ""))
-            if "returncode" not in data or data.get("errors"):
+            if "returncode" not in data or data.get("errors") or offline_blocked(result):
                 result["status"] = "collection_error"
             elif data["returncode"] in (0, 5):
                 result["status"] = "collected"
@@ -156,10 +162,17 @@ class Checkout:
     def check(self, log, deadline):
         """Let native test discovery resolve the checkout's configuration and fixtures."""
         collection = self.invoke(self.revision.related, collect=True, deadline=deadline)
-        if self.revision.related and collection["exit_code"] == 5 and not collection["items"]:
+        if (
+            self.revision.related
+            and collection["exit_code"] == 5
+            and not collection["items"]
+            and not offline_blocked(collection)
+        ):
             collection = self.invoke([], collect=True, deadline=deadline)
         items = collection.pop("items")
         log.update(collection=collection, count=len(items), runs=[])
+        if offline_blocked(collection):
+            raise PreflightFailure(BLOCKED)
         if collection["status"] != "collected":
             raise PreflightFailure(collection["tail"] or "测试收集失败")
         if not items:
@@ -174,6 +187,8 @@ class Checkout:
         for node in list(choices)[:3]:
             result = self.invoke([node], deadline=deadline)
             log["runs"].append({"node": node, **result})
+            if offline_blocked(result):
+                raise PreflightFailure(BLOCKED)
             if result.get("outside_checkout"):
                 blocked.append(result["message"])
                 continue

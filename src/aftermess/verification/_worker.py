@@ -13,6 +13,24 @@ from functools import cache
 from pathlib import Path
 
 
+def has_block_message(value):
+    """Inspect plain results without calling user-defined repr or iterators."""
+    marker = "Blocked by local offline run:"
+    pending, seen = [value], set()
+    while pending:
+        item = pending.pop()
+        if type(item) is str and marker in item:
+            return True
+        if type(item) is bytes and marker.encode() in item:
+            return True
+        if type(item) in (dict, tuple, list, set, frozenset) and id(item) not in seen:
+            seen.add(id(item))
+            pending.extend(item)
+            if type(item) is dict:
+                pending.extend(item.values())
+    return False
+
+
 def restrict_writes(root, channel):
     """Catch accidental writes outside the checkout and the run's private directories."""
     temporary = Path(tempfile.gettempdir()).resolve()
@@ -120,6 +138,10 @@ class Observer:
         def observe(frame, event, arg):
             if event == "line":
                 lines.add(frame.f_lineno)
+            elif event == "return" and has_block_message(arg):
+                self.data["offline_blocked"] = True
+            elif event == "exception" and has_block_message(BaseException.args.__get__(arg[1])):
+                self.data["offline_blocked"] = True
             return observe
 
         return observe
@@ -144,6 +166,8 @@ class Observer:
         self.data["config"] = str(session.config.inipath or "")
 
     def pytest_collectreport(self, report):
+        if has_block_message((report.capstdout, report.capstderr)):
+            self.data["offline_blocked"] = True
         if report.failed:
             self.data["errors"].append(str(report.longrepr)[-4000:])
 
@@ -182,6 +206,8 @@ class Observer:
         }
 
     def pytest_runtest_logreport(self, report):
+        if has_block_message((report.capstdout, report.capstderr)):
+            self.data["offline_blocked"] = True
         self.data["phases"].append(
             {
                 "phase": report.when,

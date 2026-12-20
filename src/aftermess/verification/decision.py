@@ -2,6 +2,9 @@
 
 from .. import cards
 from ..normalize import failure_signature
+from ._worker import has_block_message
+
+BLOCKED = "无法评估：离线保护拦截"
 
 _ENVIRONMENT = {
     "FileNotFoundError",
@@ -18,8 +21,32 @@ _ENVIRONMENT = {
 }
 
 
+def offline_blocked(result):
+    fields = (
+        "exception",
+        "message",
+        "stdout",
+        "stderr",
+        "tail",
+        "return",
+        "return_value",
+        "result",
+        "value",
+    )
+    return bool(result.get("offline_blocked")) or has_block_message(
+        tuple(result.get(k) for k in fields)
+    )
+
+
+def intercepted(row):
+    return any(
+        offline_blocked(r)
+        for r in (row.get("new", {}), row.get("old", {}), *row.get("repeats", ()))
+    )
+
+
 def environment_failure(result):
-    return result.get("exception") in _ENVIRONMENT
+    return result.get("exception") in _ENVIRONMENT or offline_blocked(result)
 
 
 def reached(result, path):
@@ -65,6 +92,7 @@ def mark_absence(old, new, path, before, after):
 def comparable(row):
     return (
         row.get("stable")
+        and not intercepted(row)
         and "old" in row
         and row["old"]["status"] in ("passed", "failed", "不存在")
     )
@@ -98,6 +126,8 @@ def qualify(row, controls, additions=None):
     """Return a reason for exclusion, or an empty string for a reviewable failure."""
     hypothesis = row["hypothesis"]
     new, old = row["new"], row["old"]
+    if intercepted(row):
+        return BLOCKED
     if not row["stable"]:
         return "新版失败不稳定"
     if not comparable(row):
