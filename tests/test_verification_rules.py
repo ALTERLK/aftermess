@@ -359,3 +359,49 @@ def test_plain_nested_return_values_and_circular_containers():
     data.append({"detail": (b"Blocked by local offline run: os.system",)})
     assert decision.offline_blocked({"return": data})
     assert not decision.offline_blocked({"stdout": "Operation blocked by user"})
+
+
+def test_formatting_differences_restore_source_for_claim_and_cue():
+    raw = "Handle **curly**\r\n   “labels” and `some_key`."
+    submitted = 'Handle curly "labels" and some_key.'
+    entry = claim(submitted, 1)
+    entry["gaps"][0]["cue"] = 'curly "labels"'
+    issues = []
+    core, gap = planning.hypotheses({"claims": [entry]}, "> " + raw, {"label.py"}, issues)
+    assert core["quote"] == gap["quote"] == raw
+    assert gap["cue"] == "**curly**\r\n   “labels”"
+    assert issues == [{"stage": "grounding", "index": 1, "normalized": True}]
+    assert (
+        planning.quote_span("## Make [labels](path) stable.", "Make labels stable.")
+        == "Make [labels](path) stable."
+    )
+    assert (
+        planning.quote_span("Fix\n- **width** and _height_", "Fix width and height")
+        == "Fix\n- **width** and _height_"
+    )
+    assert planning.quote_span("保留**标题**样式", "保留标题样式") == "保留**标题**样式"
+    assert planning.quote_span("Use ‘value’", "Use 'value'") == "Use ‘value’"
+
+
+@pytest.mark.parametrize(
+    "original,quote",
+    [
+        ("Use foo_bar", "Use foobar"),
+        ("Alpha Beta", "AlphaBeta"),
+        ("Skip exactly 5 items", "Skip 5 items"),
+        ("Do not change order", "Do change order"),
+        ("Upper", "upper"),
+        ("Check **kwargs", "Check kwargs"),
+        ("Return -1", "Return 1"),
+        ("No matches", "   "),
+    ],
+)
+def test_formatting_does_not_license_rewording(original, quote):
+    assert planning.quote_span(original, quote) is None
+
+
+def test_assertion_quotes_can_wrap_in_adjacent_comments():
+    item = parse("    # behavior: Restore **single-line**\n    # labels.\n    assert label('x')\n")
+    assert item.assertions == (4,)
+    with pytest.raises(ValueError, match="说明原句"):
+        parse(f"    assert label('x')  # {QUOTE}\n    assert label('y')\n")

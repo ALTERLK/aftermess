@@ -2,11 +2,72 @@
 
 import ast
 import io
+import re
 import tokenize
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from . import substitutions
+
+_QUOTES = str.maketrans({**dict.fromkeys("“”„‟«»「」『』＂", '"'), **dict.fromkeys("‘’‚‛＇", "'")})
+_PREFIX = re.compile(r"(?m)^[ \t]*(?:#{1,6}|[-+*>]|\d+[.)])[ \t]+")
+_FORMAT = re.compile(
+    r"(?<!\\)(?P<tag>`{1,3}|\*{1,3}|~~|(?<!\w)_{1,3})(?=\S)"
+    r".+?(?<=\S)(?P=tag)(?![A-Za-z0-9_])",
+    re.DOTALL,
+)
+_LINK = re.compile(r"(?<!\\)\[([^\]\n]+)\]\([^()\n]+\)")
+
+
+def _plain(text):
+    """Keep original positions while removing layout, not identifiers or operators."""
+    hidden = set()
+    wrappers = []
+    for match in _PREFIX.finditer(text):
+        hidden.update(range(*match.span()))
+    for pattern, group in ((_FORMAT, None), (_LINK, 1)):
+        for match in pattern.finditer(text):
+            lo, hi = match.span()
+            if group:
+                left, right = match.span(group)
+            else:
+                width = len(match["tag"])
+                left, right = lo + width, hi - width
+            hidden.update(range(lo, left))
+            hidden.update(range(right, hi))
+            wrappers.append((lo, left, right, hi))
+
+    chars, positions = [], []
+    for i, c in enumerate(text.translate(_QUOTES)):
+        if i in hidden:
+            continue
+        if c.isspace():
+            if not chars or chars[-1] == " ":
+                continue
+            c = " "
+        chars.append(c)
+        positions.append(i)
+    return "".join(chars).rstrip(), positions, wrappers
+
+
+def quote_span(text, quote):
+    """Return a contiguous span of the actual explanation, never a paraphrase."""
+    if not isinstance(quote, str) or not quote.strip():
+        return None
+    if quote in text:
+        return quote
+    needle, _, _ = _plain(quote)
+    if not needle:
+        return None
+    plain, positions, wrappers = _plain(text)
+    start = plain.find(needle)
+    if start < 0:
+        return None
+    lo, hi = positions[start], positions[start + len(needle) - 1] + 1
+    for first, left, right, last in wrappers:
+        if lo <= left and right <= hi:
+            lo, hi = min(first, lo), max(last, hi)
+    return text[lo:hi]
 
 
 def _contrast(core, gap, quote):
@@ -15,7 +76,8 @@ def _contrast(core, gap, quote):
     if not all(isinstance(v, str) and v.strip() for v in (cue, dimension, before, after)):
         return None
     # Case and whitespace are themselves meaningful input differences.
-    if cue not in quote or before == after:
+    cue = quote_span(quote, cue)
+    if cue is None or before == after:
         return None
     return {"cue": cue, "dimension": dimension, "core_input": before, "input": after}
 
@@ -27,10 +89,13 @@ def hypotheses(answer, explanation, targets, issues):
     cores, gaps = [], []
     seen = set()
     for number, claim in enumerate(claims, 1):
-        quote = claim.get("quote") if isinstance(claim, dict) else None
-        if not isinstance(quote, str) or not quote.strip() or quote not in explanation:
+        proposed = claim.get("quote") if isinstance(claim, dict) else None
+        quote = quote_span(explanation, proposed)
+        if quote is None:
             issues.append({"stage": "quote", "index": number, "error": "说明中没有对应原文"})
             continue
+        if quote != proposed:
+            issues.append({"stage": "grounding", "index": number, "normalized": True})
         adjacent = claim.get("gaps")
         cases = [claim.get("core")] + (adjacent[:4] if isinstance(adjacent, list) else [])
         for index, case in enumerate(cases):
@@ -163,14 +228,14 @@ def parse_test(answer, hypothesis, directory, protected=()):
         if not isinstance(node, ast.Assert):
             continue
         start = node.lineno
-        if start > 1 and lines[start - 2].lstrip().startswith("#"):
+        while start > 1 and lines[start - 2].lstrip().startswith("#"):
             start -= 1
         notes = [
             comments[n].lstrip("# ").strip()
             for n in range(start, node.end_lineno + 1)
             if n in comments
         ]
-        if not any(quote in " ".join(note.split()) for note in notes):
+        if quote_span(" ".join(notes), quote) is None:
             raise ValueError(f"第 {node.lineno} 行断言旁缺少说明原句")
         if not any(isinstance(n, ast.Name) for n in ast.walk(node.test)):
             raise ValueError("断言必须检查实际行为")
