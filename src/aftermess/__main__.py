@@ -12,7 +12,33 @@ import yaml
 from . import cards, model, pipeline, regression, runner
 
 
+def _checklist(argv: list[str]) -> int:
+    from . import checklist
+
+    parser = argparse.ArgumentParser(
+        prog="aftermess checklist", description="Render a checklist from a saved review result"
+    )
+    parser.add_argument("result", type=Path, help="result.json written by audit or a session")
+    parser.add_argument("--top", type=int, default=3)
+    parser.add_argument("--json", action="store_true", help="Print the checklist as JSON")
+    parser.add_argument("--write-tests", type=Path, help="Save the listed tests under this directory")
+    parser.add_argument("--include-regression", action="store_true")
+    args = parser.parse_args(argv)
+    built = checklist.build(checklist.load(args.result), args.top)
+    if args.write_tests:
+        checklist.write_tests(built, args.write_tests, args.include_regression)
+    print(json.dumps(built, ensure_ascii=False, indent=1) if args.json else checklist.render(built))
+    return 0
+
+
 def main(argv: list[str] | None = None, **options) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["session"]:
+        from . import session
+
+        return session.cli(argv[1:])
+    if argv[:1] == ["checklist"]:
+        return _checklist(argv[1:])
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--python", help="Interpreter for both revisions")
     common.add_argument(
@@ -80,7 +106,7 @@ def main(argv: list[str] | None = None, **options) -> int:
         type=Path,
         help="Review a saved regression --plan-only report without calling a provider or running probes",
     )
-    args = parser.parse_args((sys.argv[1:] if argv is None else argv) or ["demo"])
+    args = parser.parse_args(argv or ["demo"])
     if args.action == "demo":
         from . import demo
 
