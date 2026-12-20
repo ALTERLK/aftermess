@@ -84,3 +84,18 @@ def test_write_tests_and_cli(tmp_path, capsys):
     ]
     assert main(["checklist", str(path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["counts"]["与说法不符"] == 1
+
+
+def test_head_on_check_before_variants():
+    rows = [
+        row("p001", "Claim one.", FAIL_A, FAIL_B, kind="gap"),  # variant changed, still wrong
+        row("p002", "Claim two.", FAIL_A, FAIL_A),  # head-on check, nothing changed
+        row("p003", "Claim one.", FAIL_A, FAIL_A, kind="gap"),
+    ]
+    assert [i["id"] for i in checklist.build(result(rows), top=3)["top"]] == ["p002", "p001", "p003"]
+
+
+def test_summary_keeps_first_line():
+    multi = run("failed", "assert 'a-' == 'a'\n  \n  - a\n  + a-", "AssertionError")
+    rows = [row("p001", "Claim.", FAIL_A, multi)]
+    assert checklist.build(result(rows))["top"][0]["new"] == "失败：assert 'a-' == 'a'"

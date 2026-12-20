@@ -59,7 +59,8 @@ def _summary(run: dict) -> str:
     if not text:
         tail = run.get("tail") or ""
         text = next((line.strip() for line in tail.splitlines() if line.strip()), "")
-    line = " ".join(str(text).split())
+    first = next((part for part in str(text).splitlines() if part.strip()), "")
+    line = " ".join(first.split())
     return "失败：" + (line[:157] + "..." if len(line) > 160 else line)
 
 
@@ -107,18 +108,25 @@ def _item(row: dict, revisions: dict) -> dict:
     return item
 
 
+def _priority(item: dict) -> int:
+    """A broken previously-working input first, then the head-on check of a claim, then variants."""
+    if item["rank"] == 0:
+        return 0
+    return 1 if item["_kind"] == "core" else 2
+
+
 def _spread(items: list[dict]) -> list[dict]:
     """Strongest first, then rotate across explanation sentences so one claim cannot fill the top."""
-    ordered = sorted(items, key=lambda i: (i["rank"], i["_kind"] != "core", i["_order"]))
+    ordered = sorted(items, key=lambda i: (_priority(i), i["rank"], i["_order"]))
     queues: dict[str, list[dict]] = {}
     for item in ordered:
         queues.setdefault(item["claim"], []).append(item)
     result = []
     while any(queues.values()):
-        best_rank = min(q[0]["rank"] for q in queues.values() if q)
+        best = min(_priority(q[0]) for q in queues.values() if q)
         for claim in list(queues):
             queue = queues[claim]
-            if queue and queue[0]["rank"] == best_rank:
+            if queue and _priority(queue[0]) == best:
                 result.append(queue.pop(0))
     return result
 

@@ -37,6 +37,9 @@ the same context that wrote the change.
 aftermess session start --old BASE --new HEAD --explanation EXPLANATION.md [--problem TASK.md] [--minutes 15]
 ```
 
+Tests run with the project's `.venv` (or `venv`) interpreter when there is one; otherwise pass
+`--python PATH` for an interpreter that has pytest and the project's dependencies.
+
 The JSON answer lists `changed_files`, `test_directory`, `existing_test_examples`,
 `interpreter` and `seconds_left`. If start fails, report "could not evaluate" with the reason it
 printed. Do not edit the project or its environment to make the preflight pass.
@@ -78,7 +81,8 @@ aftermess session exercise --quote "QUOTE" --file path/to/changed.py \
 **Gap tests**: same quote, a variant the literal wording still covers. Try default and
 non-default settings, alternate accepted forms, boundaries, repeated calls, option interactions,
 real callers and multi-step state. Also try inputs next to the claim that worked before the
-change: a change that breaks them is worth knowing. Keep the calling contract of the core.
+change: a change that breaks them is worth knowing. Change one thing per test, so a failure
+points at one cause. Keep the calling contract of the core.
 
 ```
 aftermess session exercise --quote "QUOTE" --file path/to/changed.py \
