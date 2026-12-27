@@ -2,6 +2,7 @@
 .worktrees/
 # Local state and editor settings
 /.*/
+!/.github/
 .*-cache/
 .*_cache/
 *.local.*
