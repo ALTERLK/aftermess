@@ -82,7 +82,7 @@ def main(argv: list[str] | None = None, **options) -> int:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"Demo failed: {exc}", file=sys.stderr)
             return 1
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        _print_json(data)
         return 0
 
     options.setdefault("python", args.python)
@@ -112,8 +112,18 @@ def main(argv: list[str] | None = None, **options) -> int:
     ) as exc:
         print(f"Review failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    _print_json(result)
     return 0
+
+
+def _print_json(data: dict) -> None:
+    """Escape the text only when the output cannot encode it, as with a Windows pipe in cp1252."""
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    try:
+        text.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(data, indent=2)
+    print(text)
 
 
 def _run(args, cases: Path, options: dict) -> dict:

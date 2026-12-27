@@ -1,11 +1,13 @@
+import io
 import json
 import os
+import sys
 from unittest.mock import Mock
 
 import pytest
 
 from aftermess import __main__ as cli
-from aftermess import model, pipeline
+from aftermess import demo, model, pipeline
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +65,16 @@ def test_environment_key_wins_even_when_empty(tmp_path, monkeypatch, offline):
         monkeypatch.setenv("AFTERMESS_API_KEY", "")
         with pytest.raises(ValueError, match="AFTERMESS_API_KEY"):
             model._setting("AFTERMESS_API_KEY")
+
+
+def test_output_stays_valid_json_when_the_pipe_cannot_encode_it(monkeypatch):
+    data = {"status": "有卡", "note": "🙂"}
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(demo, "launch", lambda reproduce: data)
+    assert cli.main(["demo"]) == 0
+    out.flush()
+    assert json.loads(out.buffer.getvalue()) == data
 
 
 def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp_path):
