@@ -30,6 +30,8 @@ class Sandbox:
         self.repo = root / "仓库 with space"
         self.repo.mkdir()
         git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.name", "Test")
+        git(self.repo, "config", "user.email", "test@example.com")
         self.parent = self.commit("VERSION = 1\n", "Initial")
         self.sha = self.commit(
             "VERSION = 2\n" + "# change\n" * 8,
