@@ -64,7 +64,7 @@ def main():
     parser.add_argument("name")
     args = parser.parse_args()
     print(new_case(repository(args.repo), args.commit, args.name))
-    print("预测和判定留空。这一步由 Everett 来写。")
+    print("预测和判定留空。这一步由项目维护者来写。")
 
 
 if __name__ == "__main__":
