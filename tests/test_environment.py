@@ -1,5 +1,7 @@
 import ast
 import json
+import os
+import tempfile
 from dataclasses import replace
 
 import pytest
@@ -228,3 +230,27 @@ m = int(os.environ["OPTIONS_TOKEN"])
         "TOKEN_SIZE": "64",
         "OPTIONS_TOKEN": "0",
     }
+
+
+def test_temporary_folder_behind_a_link(box, monkeypatch):
+    """TEMP can be a link, or a short Windows path such as RUNNER~1."""
+    real, link = box.root / "real", box.root / "link"
+    real.mkdir()
+    if os.name == "nt":
+        _winapi = pytest.importorskip("_winapi")
+        _winapi.CreateJunction(str(real), str(link))
+    else:
+        link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(link))
+    monkeypatch.delenv("PASSWORD", raising=False)
+    text = 'import os\ndef api():\n    return os.environ["PASSWORD"]\n'
+    a = box.commit(text, "First")
+    b = box.commit(text.replace("return", "return 1 and"), "Second")
+    ctx = context.collect(box.repo, a, b)
+    path = box.root / "test.py"
+    path.write_text(
+        adapters.render(Probe(Plan(target=ctx.targets[0].id), [], {}), ctx), encoding="utf-8"
+    )
+    (pair,) = runner.run_pair(box.repo, a, b, [path])
+    for run in pair.old + pair.new:
+        assert run["exit_code"] == 0, run
