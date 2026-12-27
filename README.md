@@ -1,12 +1,12 @@
 # Aftermess
 
-Aftermess tests whether a claimed Python bug fix holds on nearby inputs.<br>
-Across four frozen evaluations on new projects, it found no confirmed issue.<br>
-The offline demo uses a synthetic repository and illustrative model replies.
+**A patch accepts `auto`. Does it also accept `AUTO`?**
 
-编程助手说修好了一个问题，换个相近的输入还会复现吗？Aftermess 用改动说明和两个 Git 提交检查这个问题，默认只查“说修了没修到”。
+Aftermess checks nearby inputs against two Python revisions. [Try the offline example](#安装与合成演示) to see the same input fail before and after a fix. The example uses a synthetic repository and hand-written replies.
 
-**四次冻结留出测试中，Aftermess 在新项目上没有找到过真问题。** 最后一轮的案例召回为 **0/4**，未达到事先约定的 40% 目标。本轮方法实验到此结束。没有出卡也不能证明修复生效。
+一个补丁声称支持任意大小写，但只修好了小写的 `auto`。运行 `python -m aftermess demo`，可以看到两次提交的实际输出和一条复现命令。这个例子是专门构造的，方便看清检查过程。
+
+**在四轮冻结留出测试中，Aftermess 没有在新项目上找到经核实的问题。** 最后一轮召回 **0/4**，未达到预定的 40% 目标。实验已结束。没有收到提示，也不能据此判断修复成功。
 
 ## 冻结留出测试
 
