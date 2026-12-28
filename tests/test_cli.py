@@ -67,14 +67,27 @@ def test_environment_key_wins_even_when_empty(tmp_path, monkeypatch, offline):
             model._setting("AFTERMESS_API_KEY")
 
 
-def test_output_stays_valid_json_when_the_pipe_cannot_encode_it(monkeypatch):
-    data = {"status": "有卡", "note": "🙂"}
-    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+def _demo_output(monkeypatch, data, encoding, terminal=False):
+    """The bytes that `aftermess demo` writes to a pipe or a terminal with this encoding."""
+    out = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
+    monkeypatch.setattr(out, "isatty", lambda: terminal)
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(demo, "launch", lambda reproduce: data)
     assert cli.main(["demo"]) == 0
     out.flush()
-    assert json.loads(out.buffer.getvalue()) == data
+    return out.buffer.getvalue()
+
+
+@pytest.mark.parametrize("encoding", ["cp1252", "gbk", "utf-8"])
+@pytest.mark.parametrize("text", ["有卡", "有卡 🙂", "\udcff"])
+def test_piped_output_is_json_for_other_programs(monkeypatch, encoding, text):
+    assert json.loads(_demo_output(monkeypatch, {"status": text}, encoding)) == {"status": text}
+
+
+@pytest.mark.parametrize("encoding, terminal", [("utf-8", True), ("gbk", True), ("utf-8", False)])
+def test_chinese_stays_readable_in_a_terminal_and_in_utf_8(monkeypatch, encoding, terminal):
+    output = _demo_output(monkeypatch, {"status": "有卡"}, encoding, terminal)
+    assert "有卡" in output.decode(encoding)
 
 
 def test_audit_command_passes_arguments_and_prints_json(monkeypatch, capsys, tmp_path):

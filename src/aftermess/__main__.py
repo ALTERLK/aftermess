@@ -1,6 +1,7 @@
 """Review a trusted local repository or run the case suite."""
 
 import argparse
+import codecs
 import json
 import subprocess
 import sys
@@ -117,13 +118,18 @@ def main(argv: list[str] | None = None, **options) -> int:
 
 
 def _print_json(data: dict) -> None:
-    """Escape the text only when the output cannot encode it, as with a Windows pipe in cp1252."""
+    """Keep Chinese readable in a terminal and in UTF-8. Escape it for any other pipe or file.
+
+    Programs read JSON as UTF-8, but a Windows pipe uses the local code page, such as GBK.
+    """
+    encoding = sys.stdout.encoding or "utf-8"
     text = json.dumps(data, ensure_ascii=False, indent=2)
+    readable = sys.stdout.isatty() or codecs.lookup(encoding).name == "utf-8"
     try:
-        text.encode(sys.stdout.encoding or "utf-8")
+        text.encode(encoding)
     except UnicodeEncodeError:
-        text = json.dumps(data, indent=2)
-    print(text)
+        readable = False
+    print(text if readable else json.dumps(data, indent=2))
 
 
 def _run(args, cases: Path, options: dict) -> dict:
