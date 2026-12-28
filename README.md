@@ -112,3 +112,7 @@ python -m aftermess audit "$repo" 'HEAD~1' 'HEAD' "$explanation"
 ## 开发
 
 运行 `python -m pytest -q` 检查测试，其他约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。比较与过滤的例子见[离线比较指南](docs/compare_guide.md)，评测脚本的用法见 [validation](validation/README.md)。
+
+## 许可证
+
+[MIT](LICENSE)

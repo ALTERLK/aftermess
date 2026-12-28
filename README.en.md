@@ -60,3 +60,7 @@ python -m aftermess audit path/to/repo HEAD~1 HEAD "The explanation that came wi
 - Changes outside functions can be missed. If only module-level code or start-up configuration changed and there is no function to check, the result is "out of scope" (`超出范围`).
 - The project under test needs Python 3.9 or later. Aftermess itself needs 3.12.
 - The environment for each project is set up by hand. Missing packages, version conflicts or imports that read files or use the network can stop a check.
+
+## Licence
+
+[MIT](LICENSE)
