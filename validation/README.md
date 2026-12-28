@@ -11,6 +11,6 @@
 
 顺序是先写预测、锁定，再运行探测。看到结果以后不能再改预测。
 
-```powershell
-python validation\tools\new_case.py --help
+```sh
+python validation/tools/new_case.py --help
 ```

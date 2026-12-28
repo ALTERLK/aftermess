@@ -12,7 +12,7 @@ python -m pytest -q -rs tests/test_compare_contract.py
 2. `normalize(pair, claim, *, announced_fields=())` 返回保留原始证据和原因的 `NormalizedPair` 或 `None`。只处理下列四类噪音。`diagnostics.normalization` 记录过滤原因，包括没有出卡的探测。
 3. `compare(claim, probe, pair)` 返回 `Finding` 或 `None`。日常用法没有承诺。修复题按承诺编号和 `probe.plan.check` 核对内容，两版相同也参与比较。
 4. `diagnostics.candidates` 解释证据强弱和是否出卡。相同原因的发现合并，每次最多三张。卡片的 `normalization` 列出过滤原因，`raw` 保留过滤前的输出。
-5. 用 `python -m aftermess regression --from-plan` 从完整计划报告[离线复查](../README.md#实际审查)。选卡之后才读判定，按类别、调用形态和输出效果做一对一匹配。弱卡单列。强卡召回率为命中数除以强卡总数，精度为强卡命中数除以全部出卡数。
+5. 用 `python -m aftermess regression 案例目录 --from-plan 完整计划报告.json` 从完整计划报告[离线复查](../README.md#实际审查)。选卡之后才读判定，按类别、调用形态和输出效果做一对一匹配。弱卡单列。强卡召回率为命中数除以强卡总数，精度为强卡命中数除以全部出卡数。
 
 ## 六组样例
 
