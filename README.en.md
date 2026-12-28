@@ -37,7 +37,9 @@ The demo builds a temporary repository with two commits. The explanation says a 
 | 3 | 12 | `d708225`, fixes only | Found 0 of 5. No cards. |
 | 4 | 12 | `42291dc`, fixes only | Found 0 of 4. The one card was wrong. Leaving out the cases that could not be evaluated, 0 of 2. |
 
-Each score comes from a single run of the version frozen for that set. Problems were confirmed by hand from the raw output of both revisions. On the 16 cases used during development, the last run before a freeze found 2 of 4 known problems.
+Each score comes from a single run of the version frozen for that set. Problems were confirmed by hand from the raw output of both revisions. In sets 2 to 4, the second number counts the cases with such a problem and the first number those that got at least one valid card.
+
+On the 16 cases used during development, the last run before a freeze found 2 of 4 known problems. Both hits came from older probes that were kept, so this score says nothing about new projects.
 
 ## Check a real change
 
@@ -55,6 +57,6 @@ python -m aftermess audit path/to/repo HEAD~1 HEAD "The explanation that came wi
 
 - Bugs that depend on real state, process start-up order or external events are usually out of reach of a generated call.
 - A call is rejected before it runs when the constructor arguments or the receiver are unknown.
-- Changes outside functions, such as module-level code or start-up configuration, can be reported as out of scope.
+- Changes outside functions can be missed. If only module-level code or start-up configuration changed and there is no function to check, the result is "out of scope" (`超出范围`).
 - The project under test needs Python 3.9 or later. Aftermess itself needs 3.12.
 - The environment for each project is set up by hand. Missing packages, version conflicts or imports that read files or use the network can stop a check.
